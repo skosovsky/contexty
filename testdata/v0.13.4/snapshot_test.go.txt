@@ -1,0 +1,224 @@
+package control_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"github.com/skosovsky/contexty"
+	"github.com/skosovsky/contexty/integration/chat"
+	"github.com/skosovsky/prompty"
+	"github.com/stretchr/testify/require"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+type allow struct{}
+
+func (allow) Keep(context.Context, contexty.CaptureCandidate) (bool, error) { return true, nil }
+
+func save[T any](t *testing.T, name string, v T, encode func(T) ([]byte, error), decode func([]byte) (T, error)) {
+	t.Helper()
+	wire, err := encode(v)
+	require.NoError(t, err)
+	broken := bytes.Replace(wire, []byte(`"digest":"`), []byte(`"digest":"bad-`), 1)
+	if name == "state" || name == "chat" {
+		broken = bytes.Replace(wire, []byte(`"schema":"`), []byte(`"schema":"bad-`), 1)
+	}
+	require.NotEqual(t, wire, broken)
+	for _, item := range []struct {
+		name  string
+		data  []byte
+		valid bool
+	}{{name, wire, true}, {name + ".bad", broken, false}} {
+		got, err := decode(item.data)
+		if item.valid {
+			require.NoError(t, err)
+			round, err := encode(got)
+			require.NoError(t, err)
+			require.Equal(t, item.data, round)
+		} else {
+			require.Error(t, err, name)
+		}
+		file := item.name + ".json"
+		fmt.Printf("%x  %s valid=%t\n", sha256.Sum256(item.data), file, item.valid)
+		require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("OUT"), file), item.data, 0600))
+	}
+}
+func TestSnapshot(t *testing.T) {
+	// Arrange synthetic history and a host-approved recording configuration.
+	m := contexty.TextMessage(contexty.RoleUser, "example")
+	m.ID = "m"
+	history := []contexty.Message{m}
+	codec := contexty.ConversationCodec{}
+	save(t, "state", contexty.EmptyState().WithSegment(contexty.SegmentHistory, history), codec.Encode, codec.Decode)
+	e := contexty.NewEngine(contexty.WithTraceProfile(fixtureTraceProfile()), contexty.WithCompileRecording(fixtureRecordProfile()), contexty.WithCompileContentCapture(contexty.Descriptor{ID: "privacy", Revision: "pinned"}, allow{}))
+	req := contexty.CompileRequest{CompilationID: "one", History: history}
+	// Act. Archive a manifest, host decisions, a second compilation and a summary.
+	first, err := e.CompileSnapshot(t.Context(), req)
+	require.NoError(t, err)
+	save(t, "manifest", *first.Manifest, contexty.EncodeManifest, contexty.DecodeManifest)
+	save(t, "proposed", *first.Record, contexty.EncodeSavedRecord, contexty.DecodeSavedRecord)
+	accepted, err := first.Record.Accept("accept-one")
+	require.NoError(t, err)
+	save(t, "accepted", accepted, contexty.EncodeSavedRecord, contexty.DecodeSavedRecord)
+	replaced, err := accepted.Supersede("replace-one")
+	require.NoError(t, err)
+	save(t, "superseded", replaced, contexty.EncodeSavedRecord, contexty.DecodeSavedRecord)
+	req.CompilationID = "two"
+	req.Targets = []contexty.CompileTarget{{Name: "small", Segments: []contexty.SegmentName{contexty.SegmentHistory}}}
+	e = contexty.NewEngine(contexty.WithTraceProfile(fixtureTraceProfile()), contexty.WithCompileRecording(fixtureRecordProfile("small")), contexty.WithCompileContentCapture(contexty.Descriptor{ID: "privacy", Revision: "pinned"}, allow{}))
+	next, err := e.Recompute(t.Context(), *first.Manifest, req)
+	require.NoError(t, err)
+	require.Equal(t, first.Manifest.Digest, next.Manifest.PreviousRecord.Digest)
+	chain, err := next.Record.Accept("accept-two")
+	require.NoError(t, err)
+	save(t, "chain", chain, contexty.EncodeSavedRecord, contexty.DecodeSavedRecord)
+	save(t, "target", *next.Manifest, contexty.EncodeManifest, contexty.DecodeManifest)
+	summary := fixtureCompactionFixture(t)
+	save(t, "summary-proposed", summary, contexty.EncodeCompactionRecord, contexty.DecodeCompactionRecord)
+	approved, err := summary.Accept("accept-summary")
+	require.NoError(t, err)
+	save(t, "summary-accepted", approved, contexty.EncodeCompactionRecord, contexty.DecodeCompactionRecord)
+	mapper := fixtureMapper()
+	records := stateRecords(mapper)
+	msgs, ids, err := mapper.Import(records, time.Unix(100, 0))
+	require.NoError(t, err)
+	chatCodec := contexty.ConversationCodec{Extensions: mapper.Codec.Extensions, OpaqueProfile: mapper.Profile}
+	save(t, "chat", contexty.EmptyState().WithSegment(contexty.SegmentHistory, msgs), chatCodec.Encode, chatCodec.Decode)
+	// Assert that continuation bytes and annotations survive restoration.
+	wire, err := os.ReadFile(filepath.Join(os.Getenv("OUT"), "chat.json"))
+	require.NoError(t, err)
+	state, err := chatCodec.Decode(wire)
+	require.NoError(t, err)
+	out, err := mapper.Export(state.Segment(contexty.SegmentHistory), ids, time.Unix(100, 0))
+	require.NoError(t, err)
+	require.True(t, reflect.DeepEqual(records, out))
+}
+func fixtureTraceProfile() contexty.TraceProfile {
+	stages := make(map[string]contexty.Descriptor)
+	for _, name := range []string{"source", "deferred", "merge", "hook", "role", "format", "summarize", "budget", "prompt", "patch", "project", "render", "prompt-template", "artifact"} {
+		stages[name] = contexty.Descriptor{ID: name, Revision: "pinned"}
+	}
+	return contexty.TraceProfile{
+		Encoding: contexty.Descriptor{ID: "json", Revision: "pinned"},
+		Codec:    contexty.DefaultJSONSerializer(), Stages: stages,
+	}
+}
+func fixtureRecordProfile(names ...string) contexty.RecordProfile {
+	targets := make(map[string]contexty.Descriptor)
+	for _, name := range names {
+		targets[name] = contexty.Descriptor{ID: "target-" + name, Revision: "pinned"}
+	}
+	return contexty.RecordProfile{
+		Pipeline:  contexty.Descriptor{ID: "pipeline", Revision: "pinned"},
+		Model:     contexty.Descriptor{ID: "model", Revision: "pinned"},
+		Prompt:    contexty.Descriptor{ID: "prompt", Revision: "pinned"},
+		Estimator: contexty.Descriptor{ID: "estimator", Revision: "pinned"},
+		Rendering: contexty.Descriptor{ID: "rendering", Revision: "pinned"}, Targets: targets,
+	}
+}
+func fixtureRef(t *testing.T, id, text string) contexty.ContentRef {
+	t.Helper()
+	msg := contexty.TextMessage(contexty.RoleUser, text)
+	msg.ID = id
+	ref, err := contexty.MessageContentRef(msg, contexty.DefaultJSONSerializer())
+	require.NoError(t, err)
+	return ref
+}
+func fixtureEstimateProfile() contexty.EstimateProfile {
+	return contexty.EstimateProfile{Model: contexty.Descriptor{ID: "model", Revision: "pinned"},
+		Estimator: contexty.Descriptor{ID: "estimator", Revision: "pinned"},
+		Method:    contexty.Descriptor{ID: "semantic", Revision: "pinned"},
+		Encoding:  contexty.Descriptor{ID: "json", Revision: "pinned"},
+		Capabilities: map[contexty.EstimateKind]contexty.EstimateQuality{
+			contexty.EstimateText: contexty.EstimateEstimated, contexty.EstimateToolResult: contexty.EstimateEstimated,
+			contexty.EstimateImage: contexty.EstimateUnknown, contexty.EstimateToolCall: contexty.EstimateUnknown,
+			contexty.EstimateMedia: contexty.EstimateUnknown, contexty.EstimateExtension: contexty.EstimateUnknown,
+		}}
+}
+func fixtureCompactionFixture(t *testing.T) contexty.CompactionRecord {
+	t.Helper()
+	inputs := []contexty.ContentRef{
+		fixtureRef(t, "a", "private-source-secret"),
+		fixtureRef(t, "b", "other private source"),
+	}
+	summary := contexty.TextMessage(contexty.RoleSystem, "safe")
+	summary.ID = "summary"
+	codec := contexty.DefaultJSONSerializer()
+	output, err := contexty.MessageContentRef(summary, codec)
+	require.NoError(t, err)
+	profile := contexty.CompactionProfile{Model: contexty.Descriptor{ID: "model", Revision: "pinned"},
+		Summarizer: contexty.Descriptor{ID: "summarizer", Revision: "pinned"},
+		Estimator:  contexty.Descriptor{ID: "estimator", Revision: "pinned"},
+		Policy:     contexty.Descriptor{ID: "compaction", Revision: "pinned"},
+		Encoding:   contexty.Descriptor{ID: "json", Revision: "pinned"},
+		Privacy:    contexty.Descriptor{ID: "privacy", Revision: "pinned"}}
+	graph := contexty.Lineage{Records: []contexty.LineageRecord{{ID: "summary-transform", Stage: "summarize",
+		Transform: profile.Summarizer, Inputs: inputs, Outputs: []contexty.ContentRef{output}}}}
+	wire, err := codec.Marshal(summary)
+	require.NoError(t, err)
+	content := contexty.SavedContent{Ref: output, Kind: contexty.SavedMessage, Encoding: profile.Encoding, Wire: wire}
+	budget := contexty.EffectiveInputBudget(10)
+	reporter, err := contexty.NewEstimateReporter(contexty.CharTokenEstimator{}, fixtureEstimateProfile(), codec)
+	require.NoError(t, err)
+	report, err := reporter.Report(context.Background(), contexty.EstimateRequest{Budget: budget,
+		Segments: []contexty.EstimateSegment{{Name: "summary", Messages: []contexty.Message{summary}}}})
+	require.NoError(t, err)
+	record, err := contexty.NewCompactionRecord(
+		"compaction",
+		profile,
+		inputs,
+		output,
+		graph,
+		budget,
+		contexty.CompactionExecution{
+			Summary: contexty.SummaryBudget{MaxTokens: 10, TargetTokens: 10, Purpose: profile.Policy},
+		},
+		&content,
+		&report,
+	)
+	require.NoError(t, err)
+	return record
+}
+func fixtureMapper() chat.Mapper {
+	return chat.NewMapper(
+		prompty.ProfileIdentity{Provider: "fixture", Endpoint: "https://fixture.invalid", Model: "offline"},
+	)
+}
+func plainRecord(id string, role prompty.Role, text string) chat.Record {
+	return chat.Record{
+		ID:         id,
+		SourceRefs: []contexty.SourceRef{{Namespace: "host", ID: id}},
+		Message:    prompty.ChatMessage{Role: role, Content: []prompty.ContentPart{prompty.TextPart{Text: text}}},
+	}
+}
+func stateRecords(mapper chat.Mapper) []chat.Record {
+	expiry := time.Unix(200, 0).UTC()
+	carrier := plainRecord("carrier", prompty.RoleAssistant, "visible")
+	carrier.Message.ProviderState = []prompty.PartState{
+		{PartIndex: 0, Envelope: prompty.ProviderEnvelope{
+			Format:    prompty.ProviderStateFormat,
+			Scope:     mapper.Destination,
+			Codec:     "fixture-bytes",
+			Payload:   []byte{0, 255, 7},
+			Required:  true,
+			ExpiresAt: &expiry,
+		}},
+	}
+	carrier.Message.Annotations = []prompty.PartAnnotation{
+		{PartIndex: 0, Kind: "citation", Value: json.RawMessage(`{"n":9007199254740993}`)},
+	}
+	carrier.Message.MessageAnnotations = []prompty.MessageAnnotation{
+		{Kind: "scope", Value: json.RawMessage(`{"id":"external"}`), Scope: &mapper.Destination, Required: true},
+	}
+	return []chat.Record{
+		plainRecord("instructions", prompty.RoleDeveloper, "rules"),
+		plainRecord("question", prompty.RoleUser, "question"),
+		carrier,
+	}
+}

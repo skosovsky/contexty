@@ -19,7 +19,7 @@ go get github.com/skosovsky/contexty
 
 Requires Go 1.27.1+.
 
-`make lint` uses golangci-lint from PATH. CI pins golangci-lint 2.14.0 and Go 1.27.2.
+`make lint` uses golangci-lint from PATH. CI pins golangci-lint 2.16.0 and Go 1.27.5.
 
 ## Quick start
 
@@ -58,7 +58,7 @@ make test-integration
 make test-e2e
 ```
 
-Use golangci-lint 2.14.0 and Docker for isolated Redis/Postgres integration tests.
+Use golangci-lint 2.16.0 and Docker for isolated Redis/Postgres integration tests.
 All four modules are discovered automatically, with GOWORK=off. Missing mandatory
 prerequisites fail the selected profile. See [verification](docs/verification.md)
 for test tags, tooling and separate live/benchmark/fuzz commands.

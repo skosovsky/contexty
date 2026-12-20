@@ -9,9 +9,10 @@ permissions:
   contents: read
 env:
   GOWORK: 'off'
+  GOTOOLCHAIN: 'local'
   CGO_ENABLED: '1'
-  GO_VERSION: '1.27.2'
-  LINT_VERSION: '2.14.0'
+  GO_VERSION: '1.27.5'
+  LINT_VERSION: '2.16.0'
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -21,20 +22,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: '**/go.sum'
-      - name: Download module dependencies
-        shell: bash
-        run: |
-          make modules | while IFS= read -r module; do
-            printf '\n[download] %s\n' "$module"
-            (cd "$module" && go mod download all) || exit "$?"
-          done
       - name: Install pinned linter
         shell: bash
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v${{ env.LINT_VERSION }}
+      - name: Install pinned scanner
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Verify modules and toolchain
+        run: make verify-toolchain
+      - name: Check published advisories
+        run: make vuln
+      - name: Check tooling fixtures
+        run: python3 scripts/test_checks.py -v
       - name: Docker prerequisite
         run: docker info
       - name: Lint

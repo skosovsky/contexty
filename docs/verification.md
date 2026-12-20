@@ -55,5 +55,74 @@ adapters and incur no API charges; no paid provider test is currently supplied.
 
 The tooling package tests the actual Bash release against disposable bare repositories.
 It belongs to the root module and adds no runtime executable or module.
-CI pins Go 1.27.2 and golangci-lint 2.14.0; local commands use tools from PATH.
+CI pins Go 1.27.5 and golangci-lint 2.16.0; local commands use tools from PATH.
 The Python tooling uses the standard library.
+
+## Dependency and build matrix
+
+Run from a clean copy. Check the previous revision separately. The production
+build target is Go 1.27.5. Check the minimum Go version declared in each
+module with automatic toolchain switching disabled.
+
+| Module | Ordinary tests | Tagged suites | Workspace | Scan scope |
+|---|---|---|---|---|
+| . | core, examples, tooling | integration, fuzz | yes | all packages and examples |
+| adapters/store/postgres | adapter | integration | yes | all adapter packages |
+| adapters/store/redis | adapter | integration | yes | all adapter packages |
+| integration/chat | mapper | e2e | no | mapper and cmd/recipe |
+
+Use GOWORK=off per module. Compare go list -m all before and after tidy.
+Verify modules, check tidy -diff, build examples, vet and run both ordinary
+and race tests. Check the workspace separately. Run govulncheck v1.11.0
+with the public database timestamp in each module and on the external build.
+The default source scan covers the active build, excluding test-only imports.
+Inventory those separately with go list -deps -test and the matching tags.
+
+### Repeating dependency verification
+
+Use a fresh copy for each graph. Put Go 1.27.5, golangci-lint 2.16.0
+built with that toolchain, and govulncheck v1.11.0 on PATH.
+`make verify-toolchain` checks the release toolchain, all four expected
+module directories, dependency resolution, module integrity, tidy and
+the runtime import boundary of the core package. A module may declare a
+lower Go minimum. To test that minimum, repeat its build and tagged
+dependency listing with the corresponding Go executable first on PATH
+and GOTOOLCHAIN=local. An implicit download cannot validate a minimum.
+
+Run the following before and after changes to drivers or the chat adapter.
+Capture each graph outside the source checkout. Repeat the two listings
+around `go mod tidy` on a disposable update copy. Investigate lower versions
+with `go mod graph` and `go mod why -m`. A requirement in the module graph
+does not imply the corresponding package is linked.
+
+```sh
+set -e
+export GOTOOLCHAIN=local
+make verify-toolchain
+modules=$(make modules)
+for module in $modules
+do
+  (
+    cd "$module"
+    export GOWORK=off
+    go list -m -u -retracted -json all
+    go mod graph
+    go list -deps ./...
+    go list -deps -test -tags=integration,e2e,fuzz,live ./...
+    go build ./...
+    go vet ./...
+    go test -count=1 ./...
+  )
+done
+GOWORK="$PWD/go.work" go test -count=1 ./... ./adapters/store/postgres/... ./adapters/store/redis/...
+make lint
+make test
+make vuln
+```
+
+For changes to stores also run `make test-integration` with an isolated Docker
+daemon. For chat run `make test-e2e` and the direct dependency combination
+under review. Rebuild the external consumer with the target Go executable,
+inspect `go version -m` and run `govulncheck -mode=binary -show traces,version`
+on that binary. Check the [published wire fixtures](../testdata/v0.13.4/README.md)
+separately before switching persisted data.

@@ -30,7 +30,7 @@ type ConversationSnapshot = ConversationState
 // EmptyState returns a zero-version empty state.
 func EmptyState() ConversationState {
 	return ConversationState{
-		segments:  map[SegmentName][]Message{},
+		segments:  make(map[SegmentName][]Message),
 		artifacts: map[string]ContextArtifact{},
 		version:   0,
 	}
@@ -94,12 +94,8 @@ func (s ConversationState) WithSegment(name SegmentName, msgs []Message) Convers
 
 // withOwnedSegment transfers a private slice; no caller-owned data may be passed.
 func (s ConversationState) withOwnedSegment(name SegmentName, msgs []Message) ConversationState {
-	segs := s.segments
-	if segs == nil {
-		segs = map[SegmentName][]Message{}
-	}
-	next := make(map[SegmentName][]Message, len(segs)+1)
-	maps.Copy(next, segs)
+	next := make(map[SegmentName][]Message, len(s.segments)+1)
+	maps.Copy(next, s.segments)
 	next[name] = msgs
 	return ConversationState{
 		segments:  next,

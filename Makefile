@@ -47,3 +47,7 @@ release-finish:
 
 release-abandon:
 	@./scripts/release.sh abandon
+
+.PHONY: verify-toolchain
+verify-toolchain:
+	@python3 scripts/toolchain.py
