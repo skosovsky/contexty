@@ -116,3 +116,45 @@ BudgetFinal задайте CompileTarget.OnBudgetOverflow равным contexty.
 для [переноса](../../migration.md#target-admission-and-manifest-revision-2).
 В опыте с окном 1500 рун общий вызов изменил вход и результат классификатора,
 поэтому для этого сценария оставляем отдельную подготовку.
+
+### Разовый перенос на копии
+
+Остановите читателей и писателей. Из корня проверенного исходного дерева
+выполните команды в одной оболочке. Сначала задайте абсолютные пути
+STORE, TOOLS, LEDGER, PLAN и APPROVAL по [инструкции владельца](../../migration.md#one-time-copy-procedure).
+Для внешней подписи или согласия на старый digest автоматический перенос запрещён.
+
+```sh
+set -eu
+umask 077
+export GOWORK=off GOTOOLCHAIN=local
+sh scripts/build_archive.sh "$TOOLS"
+archive() {
+  python3 -B scripts/migrate_archive.py "$1" --root "$STORE" \
+    --old "$TOOLS/old" --new "$TOOLS/new" \
+    --authority "$LEDGER" --approval "$APPROVAL"
+}
+archive backup
+archive plan > "$PLAN"
+shasum -a 256 "$PLAN"
+```
+
+Закрепите неизменяемую копию backup и реестр LEDGER. Сверьте PLAN с решениями
+хоста и независимыми ожиданиями, получите отдельный APPROVAL на сумму PLAN.
+Подготовьте внешние индексы новой версии. Затем выполните
+
+```sh
+archive write
+cmp "$PLAN" "$STORE/new/index.json"
+archive switch
+```
+
+Коды выхода — 0 успех, 1 отказ проверки или ошибка операции, 2 неверные
+аргументы, 130 прерывание. При ошибке сверяйте CURRENT и обе копии до запуска.
+Приложение выбирает по CURRENT версию бинарника, архив, индексы и журнал
+одновременно. Для возврата остановите приложение, изолируйте new-events,
+выполните `archive rollback`, проверьте old и верните старую сборку.
+Только владелец удаляет временные TOOLS, PLAN, .partial-* и .pointer-*
+после сверки и разрешения на удаление. Сохраните архивы и решения на срок отката.
+Проверка кодеков охватывает и содержимое самостоятельных сводок, и замещённые
+записи. При замене digest предка значение PreviousRecord.Occurrence сохраняется.

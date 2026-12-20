@@ -556,3 +556,128 @@ or relabel old records. Iterate manifest.Outputs for actual outputs and
 CompileConfiguration.Outputs for intent. Check the channel kind as well as
 the name. Pin ReplayExpectationFor to trusted intent including the policy,
 revision and TargetOmissions. A self-digest alone cannot authenticate a record.
+
+### Offline archive boundary
+
+The controls in [testdata/v0.13.4](../testdata/v0.13.4/README.md) identify
+independent persistence domains. Keep the original bytes and binary for each.
+
+| Control | v0.13.4 | v0.14.0 | Owner and dependency |
+| --- | --- | --- | --- |
+| state, chat | contexty/conversation/1, OCC 0 | same | Keep checkpoint bytes and store revision. Recheck the application's registered chat codecs separately. |
+| manifest, target | no revision, one and two | revision 2, new digest | Keep IDs. The small target succeeded under strict admission. Remap two.PreviousRecord to the new one. |
+| accepted, chain | accepted one then two | same decisions, new manifest refs | Check the entire file, decision and expectation independently. Rewrite host indexes, including estimate bindings. |
+| proposed, superseded | other decisions about one | same state and omissions | Separate snapshots of one identity. Neither authorizes replay. |
+| summary-proposed, summary-accepted | distinct digests for one summary ID | same | Keep compaction bytes. A compilation links the original proposal even after separate host acceptance. |
+| Prepared and host codecs | provider-specific | fresh preparation | Reauthorize source access, prepare and validate again under current policy. Stop before writing on unknown codec compatibility. |
+
+#### One-time copy procedure
+
+Use a trusted checkout of the v0.14.0 source, Go 1.27.5, POSIX local storage
+with durable atomic rename, and Python 3.11+. Run as the archive owner.
+First stop **all** users of the store, including readers, background writers
+and exporters. Retain both application builds. The host must route the build,
+reader, writer, indexes and separate event log together from CURRENT at startup.
+The tool neither locks a database nor deploys an application.
+
+Use absolute paths on private storage. STORE is a fresh directory (0700),
+containing CURRENT (0600, exactly `old\n`) and old/ (0700, private regular
+files, one original encoded value per file, lowercase ASCII letters, digits,
+underscores or hyphens, initial alphanumeric, .json suffix, index.json reserved).
+Export only currently authorized data. Use an immutable source snapshot and
+retain the original ledger with its checksums under owner-enforced retention.
+Keep TOOLS (absent before build), LEDGER, PLAN (fresh) and APPROVAL outside
+STORE. Protect all ancestors and use one exclusive operator throughout.
+Do not reuse paths across migrations.
+
+LEDGER is an independently authenticated host export. See the synthetic
+[example](../testdata/archive/chain.json). Require exactly version v0.13.4,
+owner (nonempty string), frozen, export and portable (true), count and entries
+by filename. Each item has kind (manifest, saved or compaction), id, digest,
+sha256 of the complete bytes, state and decision (empty strings if absent).
+Except for compactions, expectation is the lower-case SHA-256 of Go json.Marshal
+of the independently trusted ReplayExpectation for that version. Compare
+against application intent and decisions, including deletion and retention,
+before authorizing. Never derive approval from stored bytes or this tool.
+Withhold portable for external signatures, digest-bound approvals, unavailable
+data, unidentified codecs or incomplete authority. An independent new consent
+process is required outside this tool.
+
+The supported profile uses canonical contexty encoders, DefaultJSONSerializer,
+json/pinned and only built-in system/user provenance bindings. No custom opaque
+state, resolved resources or replay requiring online blob checks. The owner must
+verify this profile, including host data, before export. Include every ancestor
+and linked compaction proposal. One saved decision and one matching standalone
+manifest per ID at most. Separate conflicting historical decisions into distinct
+snapshots. A bare manifest has no decision and cannot authorize Replay.
+
+From the repository root run the following in one shell. Set the five path
+variables first. The build pins the published decoder by module sum and uses
+the checkout for the new encoder. Keep both workers private to the driver.
+
+```sh
+set -eu
+umask 077
+export GOWORK=off GOTOOLCHAIN=local
+sh scripts/build_archive.sh "$TOOLS"
+archive() {
+  python3 -B scripts/migrate_archive.py "$1" --root "$STORE" \
+    --old "$TOOLS/old" --new "$TOOLS/new" \
+    --authority "$LEDGER" --approval "$APPROVAL"
+}
+archive backup
+archive plan > "$PLAN"
+shasum -a 256 "$PLAN"
+```
+
+Seal backup/ (0400 files, 0500 directory) and LEDGER together on immutable
+storage before proceeding. Check count, version and each full-file hash.
+The plan itself writes nothing to STORE. The driver passes verified bytes
+directly through private pipes. Each operation checks the inventory anew.
+Review PLAN privately with the host. Verify order, links by ID, PreviousRecord,
+new expectation hashes and all decisions against independent current intent.
+Update every external index using entries and links in the same generation.
+Each reports tuple binds kind, name, new manifest reference and unchanged
+report digest from EstimateFor. Never redirect ManifestCompaction.Record to
+an accepted summary. Require strict outputs, no omissions and unchanged content.
+Have the owner separately supply a private APPROVAL file containing exactly
+`{"owner":"…","index":"…","decision":"approve"}` with the approved owner
+and lowercase SHA-256 of the entire PLAN including its newline.
+
+```sh
+archive write
+cmp "$PLAN" "$STORE/new/index.json"
+archive switch
+```
+
+Write checks old and new authorized replay before staging. Switch rechecks
+the staged bytes before replacing CURRENT with `new\n`. Identical writes
+before switch and repeated switches are idempotent. Start the matching build
+only after checking CURRENT and external bindings. Keep both snapshots sealed.
+Put later events only in new-events outside new/ under STORE.
+
+For rollback stop everything again, freeze and quarantine new-events, retain
+new/ and the new binary for reconciliation, then run `archive rollback` with
+the original arguments and independently reconfirmed authorization. It checks
+the full original generation against backup and the pinned decoder and selects
+`old\n`. Restart the old build with its original indexes and history only.
+Do not replay side effects or merge new events automatically.
+
+Exit 0 means success, 1 refusal (for example `inventory mismatch`,
+`old codec refused`, `new index not approved` or `staged set differs`),
+2 usage error and 130 handled interruption. On any failure keep writers
+stopped. Inspect CURRENT and both sets, especially after interruption or I/O
+failure during rename. Never infer the active build from exit status alone.
+Only the owner removes private temporary builds, plan, .partial-* and .pointer-*
+after verification, reconciliation and retention approval. Preserve backups
+and decisions for the entire rollback window. If historical replay is optional,
+leave the old archive isolated and start fresh from authorized primary sources.
+Do not recover deleted data from backups.
+
+The dependency lookup matches ID and digest and preserves any occurrence.
+Both workers also decode and recheck present message and artifact references,
+including superseded records and standalone summary results, without granting
+replay rights or fetching omitted bytes. To reproduce the independent host
+check, run `python3 -B scripts/test_archive.py`. It compiles the same synthetic
+inputs and host decisions separately with each library version, without
+reading the migration plan to construct either expectation.

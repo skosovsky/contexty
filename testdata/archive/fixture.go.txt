@@ -1,0 +1,127 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/skosovsky/contexty"
+	"os"
+)
+
+type stub struct{}
+
+func (stub) Summarize(context.Context, contexty.SummaryRequest) (contexty.Message, error) {
+	m := contexty.TextMessage(contexty.RoleSystem, "ok")
+	m.ID = "summary"
+	return m, nil
+}
+func check(e error) {
+	if e != nil {
+		panic(e)
+	}
+}
+func host(name string, record contexty.SavedCompileRecord) {
+	expected, err := contexty.ReplayExpectationFor(record.Manifest)
+	check(err)
+	wire, err := json.Marshal(expected)
+	check(err)
+	check(os.WriteFile(name+".expect", wire, 0600))
+	data, err := contexty.EncodeSavedRecord(record)
+	check(err)
+	check(os.WriteFile(name+".json", data, 0600))
+}
+
+func pair() {
+	m := contexty.TextMessage(contexty.RoleUser, "example")
+	m.ID = "m"
+	req := contexty.CompileRequest{CompilationID: "one", History: []contexty.Message{m}}
+	engine := func(names ...string) *contexty.Engine {
+		return contexty.NewEngine(contexty.WithTraceProfile(fixtureTraceProfile()), contexty.WithCompileRecording(fixtureRecordProfile(names...)), contexty.WithCompileContentCapture(contexty.Descriptor{ID: "privacy", Revision: "pinned"}, allow{}))
+	}
+	first, err := engine().CompileSnapshot(context.Background(), req)
+	check(err)
+	a, err := first.Record.Accept("accept-one")
+	check(err)
+	host("accepted", a)
+	replaced, err := a.Supersede("replace-one")
+	check(err)
+	host("superseded", replaced)
+	denied := *first.Record
+	denied.Omitted = []contexty.ContentRef{denied.Content[0].Ref}
+	denied.Content = nil
+	host("denied", denied)
+	req.CompilationID = "two"
+	req.Targets = []contexty.CompileTarget{{Name: "small", Segments: []contexty.SegmentName{contexty.SegmentHistory}}}
+	second, err := engine("small").Recompute(context.Background(), *first.Manifest, req)
+	check(err)
+	b, err := second.Record.Accept("accept-two")
+	check(err)
+	host("chain", b)
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		check(os.Chdir(os.Args[1]))
+	}
+	pair()
+	p := fixtureEstimateProfile()
+	privacy := contexty.Descriptor{ID: "privacy", Revision: "pinned"}
+	profile := contexty.CompactionProfile{Model: p.Model, Estimator: p.Estimator, Summarizer: fixtureTraceProfile().Stages["summarize"], Policy: contexty.Descriptor{ID: "compaction", Revision: "pinned"}, Privacy: privacy, Encoding: p.Encoding}
+	rep, err := contexty.NewEstimateReporter(contexty.CharTokenEstimator{}, p, contexty.DefaultJSONSerializer())
+	check(err)
+	pipe := contexty.NewBudgetPipeline(contexty.BudgetConfig{Budget: contexty.EffectiveInputBudget(3), Summarizer: stub{}}, rep, contexty.WithCompactionCapture(profile))
+	e := contexty.NewEngine(contexty.WithTraceProfile(fixtureTraceProfile()), contexty.WithCompileRecording(fixtureRecordProfile()), contexty.WithCompileContentCapture(privacy, allow{}), contexty.WithBudgetPipeline(pipe))
+	a := contexty.TextMessage(contexty.RoleUser, "abcdefghij")
+	a.ID = "a"
+	r, err := e.CompileSnapshot(context.Background(), contexty.CompileRequest{CompilationID: "extra", History: []contexty.Message{a}})
+	check(err)
+	s, err := r.Record.Accept("accept-extra")
+	check(err)
+	host("extra", s)
+	c := r.Compactions[0]
+	data, err := contexty.EncodeCompactionRecord(c)
+	check(err)
+	check(os.WriteFile("link.json", data, 0600))
+	c, err = c.Accept("accept-link")
+	check(err)
+	data, err = contexty.EncodeCompactionRecord(c)
+	check(err)
+	check(os.WriteFile("approved.json", data, 0600))
+}
+
+type allow struct{}
+
+func (allow) Keep(context.Context, contexty.CaptureCandidate) (bool, error) { return true, nil }
+func fixtureTraceProfile() contexty.TraceProfile {
+	stages := make(map[string]contexty.Descriptor)
+	for _, name := range []string{"source", "deferred", "merge", "hook", "role", "format", "summarize", "budget", "prompt", "patch", "project", "render", "prompt-template", "artifact"} {
+		stages[name] = contexty.Descriptor{ID: name, Revision: "pinned"}
+	}
+	return contexty.TraceProfile{
+		Encoding: contexty.Descriptor{ID: "json", Revision: "pinned"},
+		Codec:    contexty.DefaultJSONSerializer(), Stages: stages,
+	}
+}
+func fixtureRecordProfile(names ...string) contexty.RecordProfile {
+	targets := make(map[string]contexty.Descriptor)
+	for _, name := range names {
+		targets[name] = contexty.Descriptor{ID: "target-" + name, Revision: "pinned"}
+	}
+	return contexty.RecordProfile{
+		Pipeline:  contexty.Descriptor{ID: "pipeline", Revision: "pinned"},
+		Model:     contexty.Descriptor{ID: "model", Revision: "pinned"},
+		Prompt:    contexty.Descriptor{ID: "prompt", Revision: "pinned"},
+		Estimator: contexty.Descriptor{ID: "estimator", Revision: "pinned"},
+		Rendering: contexty.Descriptor{ID: "rendering", Revision: "pinned"}, Targets: targets,
+	}
+}
+func fixtureEstimateProfile() contexty.EstimateProfile {
+	return contexty.EstimateProfile{Model: contexty.Descriptor{ID: "model", Revision: "pinned"},
+		Estimator: contexty.Descriptor{ID: "estimator", Revision: "pinned"},
+		Method:    contexty.Descriptor{ID: "semantic", Revision: "pinned"},
+		Encoding:  contexty.Descriptor{ID: "json", Revision: "pinned"},
+		Capabilities: map[contexty.EstimateKind]contexty.EstimateQuality{
+			contexty.EstimateText: contexty.EstimateEstimated, contexty.EstimateToolResult: contexty.EstimateEstimated,
+			contexty.EstimateImage: contexty.EstimateUnknown, contexty.EstimateToolCall: contexty.EstimateUnknown,
+			contexty.EstimateMedia: contexty.EstimateUnknown, contexty.EstimateExtension: contexty.EstimateUnknown,
+		}}
+}
