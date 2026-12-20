@@ -195,7 +195,13 @@ func (p *BudgetPipeline) evictOptional(ctx context.Context, messages []Message, 
 	if strategy == nil {
 		strategy = NewDropHeadStrategy(p.cfg.DropHead)
 	}
-	output, err := strategy.Apply(ctx, evictionCallbackInput(strategy, messages), cost, limit, p.estimator)
+	output, err := strategy.Apply(
+		ctx,
+		evictionCallbackInput(strategy, messages),
+		cost,
+		limit,
+		freezeBuiltinEstimator(p.estimator),
+	)
 	if canceled := ctx.Err(); canceled != nil {
 		return nil, canceled
 	}

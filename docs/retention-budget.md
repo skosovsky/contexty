@@ -90,6 +90,13 @@ Use RetentionPolicy for protection. Zero nontext weight selects the documented
 fallback; negative weights are invalid. Char estimators reject binary tool payloads
 and explicit media they cannot count. FixedEstimator is a structural approximation.
 
+Configure built-in weights when constructing the pipeline. They are private
+for the life of the pipeline. Use TokenEstimator methods in a strategy. Each
+invocation receives its own copy of mutable built-in settings, including the
+character ratio and non-text cost. The final count uses the pipeline settings.
+The host owns custom implementations and state captured by tool counters.
+Keep those stable and safe for concurrent use.
+
 Counts and weights are nonnegative, have matching lengths and coherent checked sums.
 Overflow or inconsistency returns ErrInconsistentEstimate; input/count errors retain
 ErrTokenCountFailed wrapping. Host callback arguments and returned weights are owned;

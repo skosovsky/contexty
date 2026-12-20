@@ -51,6 +51,11 @@ integer estimators and custom tool counters require WithEstimatorDescriptor.
 EstimateReporter supplies its explicit estimator binding and profile; built-in
 counter parameters remain pinned beneath that binding. Caller mutation of a
 built-in counter after construction cannot change execution or recorded identity.
+The pipeline retains its private built-in settings for its entire lifetime.
+Each eviction call gets an independent copy of mutable built-in counters.
+Neither a saved counter nor mutation during eviction can change the final
+count or EstimatorIdentity. Hosts own their custom estimators and any state
+captured by callbacks and must synchronize that state across concurrent calls.
 Changed estimator intent invalidates replay even when output cost stays equal.
 
 Each recorded budget pins its configured summarizer, including idle compiles.

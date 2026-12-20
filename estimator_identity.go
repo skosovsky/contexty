@@ -33,6 +33,12 @@ func WithEstimatorDescriptor(descriptor Descriptor) BudgetPipelineOption {
 
 func freezeBuiltinEstimator(estimator TokenEstimator) TokenEstimator {
 	switch counter := estimator.(type) {
+	case *EstimateReporter:
+		// The reporter owns a private, frozen counter. Isolate its replaceable wrapper too.
+		if counter != nil {
+			copyReporter := *counter
+			return &copyReporter
+		}
 	case *FixedEstimator:
 		if counter != nil {
 			copyCounter := *counter
