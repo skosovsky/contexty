@@ -42,26 +42,7 @@ func run() error {
 		),
 	)
 	messages, mandatory, err := mapper.Import(
-		[]chat.Record{
-			{
-				ID:         "turn",
-				SourceRefs: nil,
-				Message: prompty.ChatMessage{
-					Role:                    prompty.RoleUser,
-					ProviderState:           nil,
-					Annotations:             nil,
-					MessageAnnotations:      nil,
-					ContinuationUnavailable: false,
-					CachePolicy:             nil,
-					Provenance:              nil,
-					Metadata:                nil,
-					LayerKind:               "",
-					Content: []prompty.ContentPart{
-						prompty.TextPart{Text: "Keep core independent.", CachePolicy: nil},
-					},
-				},
-			},
-		},
+		inputRecords(),
 		now,
 	)
 	if err != nil {
@@ -75,8 +56,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Keep full rounds, reimport edited citations and retain the original mandatory IDs.
+	projection := compiled.Payload.FlattenMessages()
 	prepared, err := mapper.Prepare(
-		compiled.Payload.FlattenMessages(),
+		projection,
 		mandatory,
 		chat.ByteBudget{Window: demoWindowBytes, Output: demoOutputBytes, Overhead: demoOverheadBytes},
 		now,
@@ -84,7 +67,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err = mapper.ValidatePrepared(prepared, compiled.Payload.FlattenMessages(), now); err != nil {
+	if err = mapper.ValidatePrepared(prepared, projection, now); err != nil {
 		return err
 	}
 	terminal := prompty.NewResponse(
@@ -123,4 +106,27 @@ func run() error {
 		len(saved.Segment(contexty.SegmentHistory)),
 	)
 	return nil
+}
+
+func inputRecords() []chat.Record {
+	return []chat.Record{
+		{
+			ID:         "turn",
+			SourceRefs: nil,
+			Message: prompty.ChatMessage{
+				Role:                    prompty.RoleUser,
+				ProviderState:           nil,
+				Annotations:             nil,
+				MessageAnnotations:      nil,
+				ContinuationUnavailable: false,
+				CachePolicy:             nil,
+				Provenance:              nil,
+				Metadata:                nil,
+				LayerKind:               "",
+				Content: []prompty.ContentPart{
+					prompty.TextPart{Text: "Keep core independent.", CachePolicy: nil},
+				},
+			},
+		},
+	}
 }

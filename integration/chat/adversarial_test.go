@@ -49,21 +49,19 @@ func TestAuditCorruptMandatoryPayloadIsRejected(t *testing.T) {
 func TestAuditAdjacentLargeIntegerMismatchRejected(t *testing.T) {
 	// Arrange.
 	mapper := fixtureMapper()
-	record := Record{
-		ID: "call",
-		Message: prompty.ChatMessage{
-			Role:    prompty.RoleAssistant,
-			Content: []prompty.ContentPart{prompty.ToolCallPart{ID: "c", Name: "n", Args: `{"n":9007199254740993}`}},
-		},
+	pair := lookupPair()
+	pair[0].Message.Content = []prompty.ContentPart{
+		prompty.ToolCallPart{ID: "c", Name: "lookup", Args: `{"n":9007199254740993}`},
 	}
-	messages, mandatory := mustImport(t, mapper, []Record{record})
+	messages, mandatory := mustImport(t, mapper, pair)
+	prepareProjection(t, mapper, messages, mandatory)
 	call := messages[0].Parts[0].(contexty.ToolCallPart)
 	call.Arguments = contexty.JSONPayload(`{"n":9007199254740992}`)
 	messages[0].Parts[0] = call
 	// Act.
 	output, err := mapper.Export(messages, mandatory, time.Unix(100, 0))
 	// Assert.
-	if err == nil || output != nil {
+	if !errors.Is(err, ErrUnsupported) || output != nil {
 		t.Fatal("distinct integers treated as equal", err)
 	}
 }

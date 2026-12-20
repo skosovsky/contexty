@@ -32,11 +32,14 @@ type Record struct {
 
 // Metadata carries native field hints, not continuation bytes.
 type Metadata struct {
-	Wire []byte `json:"wire"`
+	Wire              []byte `json:"wire"`
+	AnnotationBinding string `json:"annotation_binding,omitempty"`
 }
 
-func (Metadata) ExtensionType() string                { return metadataType }
-func (m Metadata) CloneExtension() contexty.Extension { return Metadata{Wire: bytes.Clone(m.Wire)} }
+func (Metadata) ExtensionType() string { return metadataType }
+func (m Metadata) CloneExtension() contexty.Extension {
+	return Metadata{Wire: bytes.Clone(m.Wire), AnnotationBinding: m.AnnotationBinding}
+}
 
 // StatePayload carries exact provider bytes in a host-owned encoding.
 type StatePayload struct {
@@ -91,7 +94,7 @@ func (m Mapper) Import(records []Record, now time.Time) ([]contexty.Message, []s
 	var mandatory []string
 	ids := make(map[string]bool)
 	for _, record := range records {
-		if record.ID == "" || ids[record.ID] {
+		if !validRecordIdentity(record.ID, record.SourceRefs) || ids[record.ID] {
 			return nil, nil, ErrUnsupported
 		}
 		ids[record.ID] = true
@@ -136,23 +139,27 @@ func (m Mapper) importRecord(record Record, prefix []contexty.Message, now time.
 	}
 	block := continuation{States: native.ProviderState, Annotations: nil}
 	native.ProviderState = nil
-	required := false
-	for _, state := range block.States {
-		required = required || state.Envelope.Required
-	}
+	required := requiresContinuation(record.Message)
 	if prompty.HasScopedMessageAnnotations(native.MessageAnnotations) {
 		block.Annotations = native.MessageAnnotations
 		native.MessageAnnotations = nil
-		for _, annotation := range block.Annotations {
-			required = required || annotation.Required
-		}
 	}
 	metadata, err := json.Marshal(native)
 	if err != nil {
 		return contexty.Message{}, false, err
 	}
+	hints := Metadata{Wire: metadata, AnnotationBinding: ""}
+	if len(record.Message.Annotations)+len(record.Message.MessageAnnotations) > 0 {
+		hints.AnnotationBinding = annotationBinding(
+			record.ID,
+			record.SourceRefs,
+			metadata,
+			record.Message.MessageAnnotations,
+			record.Message.ProviderState,
+		)
+	}
 	message := contexty.Message{ID: record.ID, Role: role, Parts: parts,
-		SourceRefs: slices.Clone(record.SourceRefs), Extensions: []contexty.Extension{Metadata{Wire: metadata}}}
+		SourceRefs: slices.Clone(record.SourceRefs), Extensions: []contexty.Extension{hints}}
 	if len(block.States)+len(block.Annotations) > 0 {
 		envelope, stateErr := m.importState(record.ID, block, prefix)
 		if stateErr != nil {
@@ -215,7 +222,7 @@ func importPart(part prompty.ContentPartWire) (contexty.ContentPart, error) {
 		}
 		return media, nil
 	case prompty.ContentPartWireToolCall:
-		if part.ArgsChunk != "" || !json.Valid([]byte(part.Args)) {
+		if part.ArgsChunk != "" || !validArguments([]byte(part.Args)) {
 			return nil, ErrUnsupported
 		}
 		return contexty.ToolCallPart{
@@ -242,28 +249,34 @@ func (m Mapper) Export(messages []contexty.Message, mandatory []string, now time
 	if err := m.validateIdentity(); err != nil {
 		return nil, err
 	}
+	if err := validateRounds(messages); err != nil {
+		return nil, err
+	}
 	if err := contexty.ValidateOpaqueState(messages, m.Codec, m.Profile); err != nil {
 		return nil, err
 	}
-	found := make(map[string]bool)
+	required := make(map[string]bool, len(mandatory))
+	for _, id := range mandatory {
+		if required[id] {
+			return nil, prompty.ErrStateUnavailable
+		}
+		required[id] = true
+	}
 	var records []Record
 	for _, message := range messages {
-		record, states, err := m.exportMessage(message)
+		id := "state:" + message.ID
+		record, err := m.exportMessage(message, required[id])
 		if err != nil {
 			return nil, err
 		}
-		for _, id := range states {
-			if found[id] {
-				return nil, ErrUnsupported
-			}
-			found[id] = true
-		}
-		records = append(records, record)
-	}
-	for _, id := range mandatory {
-		if !found[id] {
+		if requiresContinuation(record.Message) != required[id] {
 			return nil, prompty.ErrStateUnavailable
 		}
+		delete(required, id)
+		records = append(records, record)
+	}
+	if len(required) != 0 {
+		return nil, prompty.ErrStateUnavailable
 	}
 	native := make([]prompty.ChatMessage, len(records))
 	for i, record := range records {
@@ -275,29 +288,35 @@ func (m Mapper) Export(messages []contexty.Message, mandatory []string, now time
 	return records, nil
 }
 
-func (m Mapper) exportMessage(message contexty.Message) (Record, []string, error) {
+func (m Mapper) exportMessage(message contexty.Message, required bool) (Record, error) {
 	if err := message.Role.Validate(); err != nil {
-		return Record{}, nil, err
+		return Record{}, err
 	}
 	if message.Actor != nil || message.Origin != nil || message.LLMCache != nil || message.Provenance != nil ||
 		message.Annotations.Timestamp != nil {
-		return Record{}, nil, ErrUnsupported
+		return Record{}, ErrUnsupported
 	}
 	native := prompty.MessageWire{Role: prompty.Role(message.Role), ProviderState: nil, Annotations: nil,
 		MessageAnnotations: nil, ContinuationUnavailable: false, Content: nil, CachePolicy: nil,
 		Provenance: nil, Metadata: nil, LayerKind: ""}
 	decoded, err := decodeExtensions(message, native)
 	if err != nil {
-		return Record{}, nil, err
+		return Record{}, err
+	}
+	if required && !decoded.hasState {
+		return Record{}, prompty.ErrStateUnavailable
+	}
+	if err = decoded.validateAnnotations(message); err != nil {
+		return Record{}, err
 	}
 	native = decoded.native
-	states, hints := decoded.states, decoded.hints
+	hints := decoded.hints
 	originalRole, metadataSeen := decoded.originalRole, decoded.metadataSeen
 
 	native.Role = prompty.Role(message.Role)
-	native.Content = nil
+	native.Content = make([]prompty.ContentPartWire, 0, len(message.Parts))
 	if metadataSeen && len(hints) != len(message.Parts) {
-		return Record{}, nil, ErrUnsupported
+		return Record{}, ErrUnsupported
 	}
 	for i, part := range message.Parts {
 		var hint prompty.ContentPartWire
@@ -306,37 +325,47 @@ func (m Mapper) exportMessage(message contexty.Message) (Record, []string, error
 		}
 		projected, partErr := exportPart(part, hint)
 		if partErr != nil {
-			return Record{}, nil, partErr
+			return Record{}, partErr
 		}
 		native.Content = append(native.Content, projected)
 	}
-	if len(states) > 0 && (originalRole != message.Role || !reflect.DeepEqual(hints, native.Content)) {
-		return Record{}, nil, contexty.ErrOpaqueStateInvalidated
+	if decoded.hasState && (originalRole != message.Role || !reflect.DeepEqual(hints, native.Content)) {
+		return Record{}, contexty.ErrOpaqueStateInvalidated
 	}
 	// Only the message wire is populated in this host mapping profile.
 	var executionWire prompty.PromptExecutionWire
 	executionWire.Format, executionWire.Messages = prompty.ExecutionWireFormat, []prompty.MessageWire{native}
 	execution, err := prompty.UnmarshalExecution(executionWire)
 	if err != nil {
-		return Record{}, nil, err
+		return Record{}, err
 	}
 	return Record{
 		ID:         message.ID,
 		SourceRefs: slices.Clone(message.SourceRefs),
 		Message:    execution.Messages[0],
-	}, states, nil
+	}, nil
 }
 
 type decodedMessage struct {
 	native       prompty.MessageWire
-	states       []string
+	hasState     bool
 	hints        []prompty.ContentPartWire
 	originalRole contexty.Role
 	metadataSeen bool
+	binding      string
+	wire         []byte
 }
 
 func decodeExtensions(message contexty.Message, native prompty.MessageWire) (decodedMessage, error) {
-	decoded := decodedMessage{native: native, states: nil, hints: nil, originalRole: message.Role, metadataSeen: false}
+	decoded := decodedMessage{
+		native:       native,
+		hasState:     false,
+		hints:        nil,
+		originalRole: message.Role,
+		metadataSeen: false,
+		binding:      "",
+		wire:         nil,
+	}
 	for index, extension := range message.Extensions {
 		switch value := extension.(type) {
 		case Metadata:
@@ -344,6 +373,7 @@ func decodeExtensions(message contexty.Message, native prompty.MessageWire) (dec
 				return decodedMessage{}, ErrUnsupported
 			}
 			decoded.metadataSeen = true
+			decoded.binding, decoded.wire = value.AnnotationBinding, value.Wire
 			if err := json.Unmarshal(value.Wire, &decoded.native); err != nil {
 				return decodedMessage{}, err
 			}
@@ -356,13 +386,13 @@ func decodeExtensions(message contexty.Message, native prompty.MessageWire) (dec
 			decoded.hints = decoded.native.Content
 			decoded.originalRole = contexty.Role(decoded.native.Role)
 		case contexty.OpaqueState:
-			block, stateErr := decodeState(value)
+			block, stateErr := decodeState(value, message.ID, decoded.hasState)
 			if stateErr != nil {
 				return decodedMessage{}, stateErr
 			}
 			decoded.native.ProviderState = append(decoded.native.ProviderState, block.States...)
 			decoded.native.MessageAnnotations = append(decoded.native.MessageAnnotations, block.Annotations...)
-			decoded.states = append(decoded.states, value.ID)
+			decoded.hasState = true
 		default:
 			return decodedMessage{}, ErrUnsupported
 		}
@@ -370,7 +400,10 @@ func decodeExtensions(message contexty.Message, native prompty.MessageWire) (dec
 	return decoded, nil
 }
 
-func decodeState(value contexty.OpaqueState) (continuation, error) {
+func decodeState(value contexty.OpaqueState, owner string, seen bool) (continuation, error) {
+	if seen || value.ID != "state:"+owner {
+		return continuation{}, prompty.ErrStateUnavailable
+	}
 	payload, ok := value.Payload.(StatePayload)
 	if !ok || value.Placement.AfterPart != -1 || payload.Digest != digest(payload.Wire) {
 		return continuation{}, ErrUnsupported
@@ -402,19 +435,14 @@ func exportPart(part contexty.ContentPart, hint prompty.ContentPartWire) (prompt
 		if hint.MediaType == "" || value.Validate() != nil {
 			return result, ErrUnsupported
 		}
-		result.Type, result.MediaType, result.MIMEType, result.Data = prompty.ContentPartWireMedia, hint.MediaType, value.MIMEType, bytes.Clone(
-			value.Data,
-		)
-	case contexty.ToolCallPart:
-		if unsupportedArguments(value.Arguments) {
-			return result, ErrUnsupported
+		result.Type, result.MediaType, result.MIMEType = prompty.ContentPartWireMedia, hint.MediaType, value.MIMEType
+		if len(value.Data) > 0 {
+			result.Data = bytes.Clone(value.Data)
 		}
-		args := string(value.Arguments.Data)
-		if hint.Type != "" {
-			if !jsonEqual(value.Arguments.Data, []byte(hint.Args)) {
-				return result, ErrUnsupported
-			}
-			args = hint.Args
+	case contexty.ToolCallPart:
+		args, err := exportArguments(value, hint)
+		if err != nil {
+			return result, err
 		}
 		result.Type, result.ToolCallID, result.Name, result.Args = prompty.ContentPartWireToolCall, value.ID, value.Name, args
 	case contexty.ToolResultPart:
@@ -433,6 +461,19 @@ func exportPart(part contexty.ContentPart, hint prompty.ContentPartWire) (prompt
 		return prompty.ContentPartWire{}, ErrUnsupported
 	}
 	return result, nil
+}
+
+func exportArguments(call contexty.ToolCallPart, hint prompty.ContentPartWire) (string, error) {
+	if call.ArgumentsBlob != nil || unsupportedArguments(call.Arguments) {
+		return "", ErrUnsupported
+	}
+	if hint.Type == "" {
+		return string(call.Arguments.Data), nil
+	}
+	if !validArguments([]byte(hint.Args)) || !jsonEqual(call.Arguments.Data, []byte(hint.Args)) {
+		return "", ErrUnsupported
+	}
+	return hint.Args, nil
 }
 
 func jsonEqual(a, b []byte) bool {
@@ -459,7 +500,7 @@ func unsupportedArguments(payload contexty.ToolPayload) bool {
 	return payload.Text != "" || len(payload.Binary) != 0 || payload.Error != nil || payload.Progress != nil ||
 		payload.Control != nil ||
 		payload.MIMEType != "" ||
-		!json.Valid(payload.Data)
+		!validArguments(payload.Data)
 }
 func unsupportedToolResult(payload contexty.ToolPayload) bool {
 	return len(payload.Data)+len(payload.Binary) != 0 || payload.MIMEType != "" || payload.Error != nil ||

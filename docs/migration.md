@@ -504,3 +504,19 @@ including additional targets, if historical data requires filtering.
 CompileSnapshot does not read the store. If using Mapper.CommitTerminal instead,
 pass the approved turn directly and skip the separate history commit.
 See the [policy matrix](output-policy.md#two-turns-and-persistence).
+
+## Manual chat projections
+
+Finish all parallel calls before exporting a model request. A stored fragment
+may still be pending. Keep the original mandatory IDs separately when selecting
+history and verify the complete result again with ValidatePrepared at dispatch.
+Do not reuse an old report. For previously stored annotated messages without
+`annotation_binding`, reimport verified records and rebuild dependent prefixes.
+After an edit the host must check the annotation's carrier, position, content
+and provider-specific offset units before reimport. A message-level annotation
+covers the complete message. Stop on validation failure.
+
+For Go callers, chat.Metadata has a new AnnotationBinding field. Replace
+positional literals with named fields and let Mapper.Import construct the
+metadata for annotated records. A message carrying only a message annotation
+is supported with an empty content array, including after checkpoint restore.

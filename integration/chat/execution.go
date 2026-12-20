@@ -113,6 +113,9 @@ func (m Mapper) Prepare(
 
 // ValidatePrepared runs immediately before execution, also after a restore.
 func (m Mapper) ValidatePrepared(prepared Prepared, messages []contexty.Message, now time.Time) error {
+	if prepared.Execution == nil {
+		return ErrStaleExecution
+	}
 	actual, err := m.Prepare(messages, prepared.Mandatory, prepared.Report.Budget, now)
 	if err != nil {
 		return err

@@ -58,3 +58,15 @@ or production durability.
 Use errors.Is with chat.ErrIncomplete for rejected outcomes and chat.ErrStaleExecution
 for a retry whose content conflicts with a saved pair. Reload and reconcile a
 conflict before dispatching another turn.
+
+## Editing a projection
+
+Import can stage a fragment while tools run. Keep the mandatory IDs separately.
+Send only a complete ordered projection. Export, Prepare and ValidatePrepared
+reject broken or pending rounds with contexty.ErrInvalidToolRound. Editing
+a cited part, changing its position or moving the annotation to another
+record invalidates the binding. A message annotation covers all its parts.
+An edited citation or a historical annotated record without annotation_binding
+requires a fresh Import of the host-verified record. The host validates offset
+units and ranges. Treat ErrStaleExecution as a stop before dispatch. After a
+restore check the source and the retained mandatory list, then ValidatePrepared.

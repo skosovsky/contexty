@@ -111,3 +111,35 @@ Empty and absent SourceRefs denote the same list after persistence.
 A change to a source reference is a content change.
 Different content under either ID returns ErrStaleExecution. A competing
 write preserves the winner and returns ErrConversationVersionConflict.
+
+## Manual projection before dispatch
+
+Import accepts fragments. Pending calls may be stored while the host collects
+results. Export checks the entire ordered projection with InspectToolRoundStates.
+Only complete rounds can be sent. Orphan or duplicate results and missing replies
+return contexty.ErrInvalidToolRound. Prepare uses Export before counting bytes.
+ValidatePrepared repeats the same checks after restoration and compares the
+actual native request with its report. Never send partial results or repair a
+round by dropping individual messages.
+
+For annotated records the host metadata extension carries an annotation_binding
+digest over the original record identity, source references and wire hints.
+Part annotations require the original role and the same core part type and content at the same
+part index. A message annotation covers every part. An unrelated unannotated
+part may change if no continuation binds it. A stale annotation returns
+ErrStaleExecution. Reimport a newly verified record after editing its citation.
+The host determines syntax, offset units and correctness at import. No offset
+is inferred from length or adjusted during export. Keep imported metadata and
+the mandatory IDs from Import in trusted host storage. A digest detects stale
+data but does not authenticate host input. Reimport older annotated records
+without the binding from verified source data before dispatch.
+
+Record IDs must be nonempty and unique across the assembled projection. IDs
+and source reference strings must be valid UTF-8. Tool arguments are inline
+JSON with valid Unicode scalar values and unique object keys at every level. Blob references for arguments are
+unsupported. A whole-message annotation binds provider state as well as all
+parts. Empty inline media has the same wire value before and after restoration.
+
+A continuation belongs to its imported record. Its ID is `state:<record ID>`.
+Supply the exact set of mandatory IDs retained at import, without duplicates.
+An optional state cannot satisfy a mandatory entry.
