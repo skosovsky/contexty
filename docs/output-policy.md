@@ -85,3 +85,34 @@ refs fail export. A payload ref grants disclosure of the original canonical type
 body, not the output-policy representation; select only messages when handing off
 the accepted prompt. Neither sanitization nor metadata allowlisting rewrites that
 canonical body.
+
+## Two turns and persistence
+
+With a raw user turn, these are the current message and the proposed history
+entry before any further output policy. A dash means no new history entry.
+
+| Persistence | With a valid PromptSafe, prompt / history | Without PromptSafe, prompt / history |
+|---|---|---|
+| CurrentTurnPersistRaw (default) | safe / raw | raw / raw |
+| CurrentTurnPersistPromptSafe | safe / safe | raw / raw |
+| CurrentTurnPersistNone | safe / — | raw / — |
+
+WithPromptSafe alone changes the current prompt. The next Compile with a
+store and nil History inherits committed messages. If redaction is mandatory,
+the host must verify that a sanitized message exists and meets its content
+and structure rules **before compiling**. A missing projection can fall back
+to the raw message even with CurrentTurnPersistPromptSafe. Reject failures
+before any output is sent. The library cannot determine whether text is safe.
+
+Keep required originals in an access-controlled archive separate from model
+history. Never log raw inputs or whole results. Existing checkpoints are
+unchanged. Migrate or quarantine old entries before reuse, or enforce
+OutputPolicy on every read across all segments, the main payload and every
+additional target. Check the entire compilation before releasing any output.
+Raw source snapshots and recording policies require their own access controls.
+
+CompileSnapshot uses only supplied data. For store-backed Compile derive the
+checkpoint and publish it against NormalizedSnapshot.Version(). On conflict,
+discard the stale result and reload. A host using Mapper.CommitTerminal instead
+must supply the approved user message itself after successful completion.
+Never also publish that turn with a history replacement.

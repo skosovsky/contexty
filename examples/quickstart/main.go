@@ -1,51 +1,65 @@
-// Offline durable compile and explicit checkpoint publication.
-//
-//nolint:mnd // Keep optional zero fields out of the onboarding example.
+// Offline two-turn conversation with explicit checkpoint publication.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log"
+	"io"
+	"os"
 
 	"github.com/skosovsky/contexty"
 )
 
+const (
+	conversation = "chat-1"
+	inputLimit   = 1000
+	perMessage   = 4
+	perPart      = 8
+)
+
+var errProjection = errors.New("missing or unapproved prompt text")
+
 func main() {
-	if err := run(context.Background()); err != nil {
-		log.Fatal(err)
+	if err := run(context.Background(), contexty.NewMemoryConversationStateStore(), os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "conversation stopped")
+		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context) error {
-	store := contexty.NewMemoryConversationStateStore()
-	initial, err := store.LoadState(ctx, "chat-1")
-	if err != nil {
+func run(ctx context.Context, store contexty.ConversationStateStore, out io.Writer) error {
+	// An archive, if required, belongs in a separate access-controlled host store.
+	if err := publish(
+		ctx,
+		store,
+		out,
+		"turn-1",
+		"My private account is 123. Help me.",
+		"Help with my account.",
+	); err != nil {
 		return err
 	}
-	system := contexty.TextMessage(contexty.RoleSystem, "Answer briefly.")
-	system.ID = "chat-1/system/v1" // Host identity for static content.
-	if err = store.CommitState(ctx, "chat-1", initial.Version(), contexty.ConversationDelta{
-		Operation: contexty.DeltaReplaceSegment, Segment: contexty.SegmentSystem, Messages: []contexty.Message{system},
-	}); err != nil {
-		return err
+	return publish(ctx, store, out, "turn-2", "What happens next?", "What happens next?")
+}
+
+func publish(ctx context.Context, store contexty.ConversationStateStore, out io.Writer, id, raw, safe string) error {
+	// This demo accepts only two reviewed strings. A real host checks its own policy.
+	approved := map[string]string{"turn-1": "Help with my account.", "turn-2": "What happens next?"}
+	if safe == "" || safe != approved[id] {
+		return errProjection
 	}
-	// Explicit structural approximation; a production host supplies its tokenizer.
-	pipe := contexty.NewBudgetPipeline(
-		contexty.BudgetConfig{Budget: contexty.EffectiveInputBudget(1000)},
-		&contexty.FixedEstimator{TokensPerMessage: 4, TokensPerContentPart: 8},
-	)
-	engine := contexty.NewEngine(
-		contexty.WithStateStore(store),
-		contexty.WithConversationID("chat-1"),
-		contexty.WithBudgetPipeline(pipe),
-	)
-	turn := contexty.NewCurrentTurn(contexty.TextMessage(contexty.RoleUser, "My private account is 123. Help me."))
-	turn = turn.WithPromptSafe(contexty.TextMessage(contexty.RoleUser, "Help with my account."))
+	turn := contexty.NewCurrentTurn(contexty.TextMessage(contexty.RoleUser, raw)).
+		WithPromptSafe(contexty.TextMessage(contexty.RoleUser, safe)).
+		WithPersistence(contexty.CurrentTurnPersistPromptSafe)
+	// A new engine loads the previously committed history because History is nil.
+	engine := contexty.NewEngine(contexty.WithStateStore(store), contexty.WithConversationID(conversation),
+		contexty.WithBudgetPipeline(contexty.NewBudgetPipeline(
+			contexty.BudgetConfig{Budget: contexty.EffectiveInputBudget(inputLimit)},
+			&contexty.FixedEstimator{TokensPerMessage: perMessage, TokensPerContentPart: perPart})))
 	result, err := engine.Compile(ctx, contexty.CompileRequest{
-		TurnID:                 "chat-1/turn-1",
+		TurnID:                 id,
 		CurrentTurn:            &turn,
-		IdentityPolicy:         contexty.NewStableMessageIdentityPolicy("chat-1"),
+		IdentityPolicy:         contexty.NewStableMessageIdentityPolicy(conversation),
 		RequireDurableIdentity: true,
 	})
 	if err != nil {
@@ -55,15 +69,12 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Compilation proposes context; the host explicitly publishes raw checkpoint data.
-	if err = store.CommitState(ctx, "chat-1", result.NormalizedSnapshot.Version(), contexty.ConversationDelta{
-		Operation: contexty.DeltaReplaceSegment,
-		Segment:   contexty.SegmentHistory,
-		Messages:  checkpoint.Segment(contexty.SegmentHistory),
+	history := checkpoint.Segment(contexty.SegmentHistory)
+	if err = store.CommitState(ctx, conversation, result.NormalizedSnapshot.Version(), contexty.ConversationDelta{
+		Operation: contexty.DeltaReplaceSegment, Segment: contexty.SegmentHistory, Messages: history,
 	}); err != nil {
 		return err
 	}
-	fmt.Println("prompt:", result.Payload.History[0].TextContent())
-	fmt.Println("checkpoint:", checkpoint.Segment(contexty.SegmentHistory)[0].TextContent())
-	return nil
+	_, err = fmt.Fprintf(out, "%s committed, history length %d\n", id, len(history))
+	return err
 }

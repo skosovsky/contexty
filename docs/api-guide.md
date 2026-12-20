@@ -221,12 +221,17 @@ Patches and `Pending` are compile-only. `DerivePersistenceState(codec, profile)`
 
 ## Current Turn and Identity
 
+The literal below has already been reviewed. In an application, reject missing
+or invalid sanitized text before Compile. WithPromptSafe alone leaves raw
+persistence enabled. Without the projection even CurrentTurnPersistPromptSafe
+falls back to the original. See the [two-turn matrix](output-policy.md#two-turns-and-persistence).
+
 Use `CurrentTurn` for active input that needs different provider-facing and checkpoint-facing representations:
 
 ```go
 turn := contexty.NewCurrentTurn(contexty.TextMessage(contexty.RoleUser, "raw input")).
     WithPromptSafe(contexty.TextMessage(contexty.RoleUser, "redacted input")).
-    WithPersistence(contexty.CurrentTurnPersistRaw)
+    WithPersistence(contexty.CurrentTurnPersistPromptSafe)
 
 result, err := engine.Compile(ctx, contexty.CompileRequest{
     TurnID:                 "chat/turn-1",
@@ -241,6 +246,13 @@ _ = err
 ```
 
 `CurrentTurnPersistRaw` stores the original input, `CurrentTurnPersistPromptSafe` stores the prompt-safe representation, and `CurrentTurnPersistNone` skips current-turn checkpoint persistence. When `RequireDurableIdentity` is true, missing message IDs require an explicit `IdentityPolicy`; otherwise compile fails with `ErrMissingIdentityPolicy`.
+
+For store-backed Compile, use DerivePersistenceState and CommitState with
+result.NormalizedSnapshot.Version(). Leave History nil on the next turn.
+CompileSnapshot does not load stored history. Mapper.CommitTerminal takes the
+host-approved turn directly. Choose one publication path per turn. Isolate
+originals in an authorized archive. Existing history still needs review for
+every destination, including additional targets.
 
 ## Host blob storage
 

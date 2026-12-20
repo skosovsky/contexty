@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -82,6 +83,28 @@ func TestArchitecture_PublicContractShapes(t *testing.T) {
 		// Act / Assert: the public field keeps its typed contract.
 		if !found || field.Type != contract.expected {
 			t.Fatalf("%s.%s contract mismatch", contract.owner.Name(), contract.field)
+		}
+	}
+}
+
+func TestQuickstartDocumentation(t *testing.T) {
+	// Arrange the public onboarding paths and the policy matrix.
+	for file, terms := range map[string][]string{
+		"README.md":             {"WithPromptSafe", "CurrentTurnPersistPromptSafe", "examples/quickstart/main.go"},
+		"docs/output-policy.md": {"CurrentTurnPersistRaw", "CurrentTurnPersistPromptSafe", "CurrentTurnPersistNone", "raw / raw"},
+		"docs/api-guide.md":     {"WithPersistence(contexty.CurrentTurnPersistPromptSafe)", "CompileSnapshot", "Mapper.CommitTerminal"},
+		"docs/migration.md":     {"CurrentTurnPersistPromptSafe", "WithPromptSafe", "Mapper.CommitTerminal"},
+	} {
+		// Act.
+		data, err := os.ReadFile(file)
+		// Assert.
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, term := range terms {
+			if !strings.Contains(string(data), term) {
+				t.Errorf("%s missing %s", file, term)
+			}
 		}
 	}
 }

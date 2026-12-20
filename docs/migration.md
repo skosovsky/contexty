@@ -491,3 +491,16 @@ setting the terminal flag. CommitTerminal uses Response.AssistantMessage and
 rejects incomplete or invalid results before reading state. Repeating the
 same pair is safe. If either ID already has different content, reload the conversation and reconcile
 the host turn before retrying. See [supported mapping](supported-mapping.md).
+
+## Two-turn quickstart
+
+WithPromptSafe alone leaves raw persistence enabled. Before Compile, reject a
+missing or invalid projection. Use CurrentTurnPersistPromptSafe and publish
+DerivePersistenceState with CommitState against the loaded version. A new engine
+with the same store and nil History reloads the committed messages. Check the
+second serialized request. Review existing records separately and keep originals
+in an authorized archive. Apply OutputPolicy to all recipients on every read,
+including additional targets, if historical data requires filtering.
+CompileSnapshot does not read the store. If using Mapper.CommitTerminal instead,
+pass the approved turn directly and skip the separate history commit.
+See the [policy matrix](output-policy.md#two-turns-and-persistence).

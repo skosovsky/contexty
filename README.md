@@ -27,11 +27,12 @@ Core and store adapters require Go 1.27.1+. The optional chat module requires Go
 go run ./examples/quickstart
 ```
 
-The [complete example](examples/quickstart/main.go) handles every error, gives
-static messages explicit IDs and current events a durable TurnID, supplies an
-explicit estimator, and commits with the loaded OCC version. It prints separate
-prompt-safe and raw checkpoint content. The bundled memory backend and structural
-estimator are reference implementations; hosts choose durability and tokenization.
+The [offline example](examples/quickstart/main.go) commits two turns using stable
+IDs and the version read by each Compile. It prints only turn IDs and history
+lengths. The second engine reloads the first approved message from memory.
+WithPromptSafe alone leaves raw persistence enabled. Verify the approved text
+before compilation and select CurrentTurnPersistPromptSafe for model history.
+See the [persistence matrix](docs/output-policy.md#two-turns-and-persistence).
 
 Compile does not commit state. Retry the same logical turn with the same TurnID;
 assign a new TurnID to a new event. Nil System/History/Memory inherits stored data;
