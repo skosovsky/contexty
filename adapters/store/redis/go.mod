@@ -3,12 +3,13 @@ module github.com/skosovsky/contexty/adapters/store/redis
 go 1.27.1
 
 require (
+	github.com/mdelapenya/tlscert v0.2.0
 	github.com/moby/moby/client v0.6.4
-	github.com/redis/go-redis/v9 v9.22.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/skosovsky/contexty v0.0.0
 	github.com/stretchr/testify v1.12.1
-	github.com/testcontainers/testcontainers-go v0.44.0
-	github.com/testcontainers/testcontainers-go/modules/redis v0.44.0
+	github.com/testcontainers/testcontainers-go v0.45.0
+	github.com/testcontainers/testcontainers-go/modules/redis v0.45.0
 )
 
 require (
@@ -34,7 +35,6 @@ require (
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20261101121723-be84dd9509a0 // indirect
 	github.com/magiconair/properties v1.19.0 // indirect
-	github.com/mdelapenya/tlscert v0.2.0 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/go-archive v0.3.3 // indirect
 	github.com/moby/moby/api v1.57.1 // indirect

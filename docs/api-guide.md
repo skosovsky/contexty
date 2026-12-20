@@ -649,7 +649,7 @@ import postgresstore "github.com/skosovsky/contexty/adapters/store/postgres"
 store := postgresstore.New(pool)
 state, err := store.LoadState(ctx, conversationID)
 if err != nil { return err }
-err = store.CommitState(ctx, conversationID, state.Version(), contexty.ConversationDelta{
+return store.CommitState(ctx, conversationID, state.Version(), contexty.ConversationDelta{
     Operation: contexty.DeltaAppendMessages,
     Segment:   contexty.SegmentHistory,
     Messages:  []contexty.Message{msg},
@@ -679,7 +679,9 @@ Postgres and Redis adapters share a minimum integration contract (testcontainers
 | `ClearState` existing thread                | Revision advances, payload erased; reload token before recreate     |
 | Semantic round-trip                         | `ToolCallPart`, `ToolResultPart`, `SourceRefs`, `UserProvenance`     |
 | Expanded round-trip                         | `ImagePart`, `SystemProvenance`, `Origin`, `LLMCache`, `SourceRefs`  |
-| Redis: version without payload              | `ErrUnavailable` (corrupt state)                                     |
+| Redis payload without revision | `ErrUnavailable` in either expiry mode |
+| Redis revision without payload, TTL disabled | `ErrUnavailable` |
+| Redis revision without payload, positive TTL | First observation records an empty tombstone with a higher revision. Stale CAS fails. Further reads keep that revision. Exhaustion returns `ErrConversationVersionExhausted`. |
 | Postgres: concurrent first insert           | One success, one `ErrConversationVersionConflict`                    |
 
 Clear and payload expiry must never reuse a previous OCC revision. Postgres
@@ -703,23 +705,31 @@ An expansion beyond the configured limit returns `ErrBudgetExceeded`; protected
 current-turn/pending messages are never silently dropped. Compile-only redaction
 continues to use the original content for persistence when selected by policy.
 
-Run adapter suites locally when Docker is available (also covered by CI `integration` job):
+Run the same adapter integration suites as CI from the repository root with an isolated Docker daemon.
 
 ```bash
-go test -v ./adapters/store/postgres/...
-go test -v ./adapters/store/redis/...
+make test-integration MODULES="adapters/store/postgres adapters/store/redis"
 ```
 
 Adapters must use `contexty.ConversationCodec`, `contexty.JSONSerializer`, or registry-aware `contexty.MessageCodec` helpers — no custom part parsing in storage layers.
 
 ## Storage resilience
 
-| Error                            | Meaning                                        |
-| -------------------------------- | ---------------------------------------------- |
-| `ErrConversationVersionConflict` | OCC mismatch — reload and merge                |
-| `ErrUnavailable`                 | Transient storage failure — retry with backoff |
+Respect context deadlines. For a transient read failure use bounded backoff
+within the caller's deadline. Inspect the cause of `ErrUnavailable` first.
+An incomplete Redis key pair may need repair.
 
-Wrap `ConversationStateStore` with retry logic on `ErrUnavailable`. Respect `context.Context` deadlines in storage calls.
+For `CommitState` or `ClearState`, a lost reply or timeout after dispatch
+leaves the outcome unknown. An `ErrConversationVersionConflict` rejects the
+current attempt. It tells you nothing about a previous attempt. Never replay
+an uncertain write with a new token. Use a separate bounded read and compare
+the entire projected checkpoint, revision and unique operation identity.
+A tombstone alone cannot identify who cleared the state. If the evidence is
+insufficient, keep the outcome unknown. After a definite conflict, reload and
+let the host decide whether a new operation is appropriate.
+
+See [checkpoint recovery](checkpoint-store.md#recovery-example) and the
+[runnable example](../examples/resilient_store/main.go).
 
 ## Wire JSON contract
 

@@ -41,10 +41,13 @@ end
 `
 
 const luaState = `
-local cur = redis.call('GET', KEYS[1]) or '0'
+local cur = redis.call('GET', KEYS[1])
 local data = redis.call('GET', KEYS[2])
-if cur == '0' and data then return redis.error_reply('MISSING_REVISION') end
-if cur ~= '0' and not data then
+-- A restored checkpoint can carry an explicit zero revision.
+if not cur then
+  if data then return redis.error_reply('MISSING_REVISION') end
+  cur = '0'
+elseif not data then
   if ARGV[1] ~= '1' then return redis.error_reply('MISSING_PAYLOAD') end
   if cur == '9223372036854775807' then return redis.error_reply('VERSION_EXHAUSTED') end
   checkWrites('', 0)

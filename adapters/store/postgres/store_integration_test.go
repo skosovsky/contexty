@@ -6,18 +6,23 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mdelapenya/tlscert"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/skosovsky/contexty"
+	"github.com/skosovsky/contexty/internal/storetest"
 	"github.com/skosovsky/contexty/testutil"
 )
 
@@ -29,32 +34,101 @@ CREATE TABLE %s (
 );
 `
 
+var postgresImages = []string{
+	"postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+	"postgres@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8",
+}
+
 func TestIntegrationStore(t *testing.T) {
+	for _, image := range postgresImages {
+		t.Run(image[:23], func(t *testing.T) { runIntegrationStore(t, image) })
+	}
+}
+
+func runIntegrationStore(t *testing.T, image string) {
 	requireDocker(t)
 	// Arrange.
 
 	ctx := context.Background()
+	dir := t.TempDir()
+	ca := tlscert.SelfSignedFromRequest(tlscert.Request{Host: "localhost", Name: "ca", IsCA: true, ParentDir: dir})
+	require.NotNil(t, ca)
+	cert := tlscert.SelfSignedFromRequest(
+		tlscert.Request{Host: "localhost", Name: "server", Parent: ca, ParentDir: dir},
+	)
+	require.NotNil(t, cert)
+	config := filepath.Join(dir, "postgresql.conf")
+	require.NoError(t, os.WriteFile(config, []byte(`listen_addresses = '*'
+ssl = on
+ssl_cert_file = '/tmp/testcontainers-go/postgres/server.cert'
+ssl_key_file = '/tmp/testcontainers-go/postgres/server.key'
+`), 0600))
 	container, err := tcpostgres.Run(ctx,
-		"postgres:16-alpine",
+
+		image,
+		tcpostgres.WithConfigFile(config), tcpostgres.WithSSLCert(ca.CertPath, cert.CertPath, cert.KeyPath),
 		tcpostgres.WithDatabase("contexty"),
 		tcpostgres.WithUsername("postgres"),
 		tcpostgres.WithPassword("postgres"),
 		tcpostgres.BasicWaitStrategies(),
 	)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, testcontainers.TerminateContainer(container))
-	})
-
-	connStr, err := container.ConnectionString(ctx, "sslmode=disable")
+	testcontainers.CleanupContainer(t, container)
 	require.NoError(t, err)
 
-	pool, err := pgxpool.New(ctx, connStr)
+	connStr, err := container.ConnectionString(
+		ctx,
+		"sslmode=verify-full",
+		"sslrootcert="+ca.CertPath,
+		"channel_binding=require",
+		"require_auth=scram-sha-256",
+	)
+	require.NoError(t, err)
+
+	cfg, err := pgxpool.ParseConfig(connStr)
+	require.NoError(t, err)
+	cfg.ConnConfig.TLSConfig.ServerName = "localhost"
+	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 
 	createTable(ctx, t, pool, "contexty_conversations")
 	createTable(ctx, t, pool, "custom_contexty_conversations")
+	t.Run("published and authenticated", func(t *testing.T) {
+		var version string
+		var tls bool
+		require.NoError(
+			t,
+			pool.QueryRow(ctx, "SELECT current_setting('server_version'), ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").
+				Scan(&version, &tls),
+		)
+		require.True(t, tls)
+		t.Logf("PostgreSQL %s TLS SCRAM PLUS query mode %v", version, cfg.ConnConfig.DefaultQueryExecMode)
+		store := New(pool, WithCodec(storetest.Codec()))
+		storetest.Published(t, store, func(t *testing.T, id string, v int64, wire []byte) {
+			_, writeErr := pool.Exec(
+				ctx,
+				"INSERT INTO contexty_conversations(thread_id,version,segments) VALUES($1,$2,$3)",
+				id,
+				v,
+				wire,
+			)
+			require.NoError(t, writeErr)
+		})
+		peer, openErr := pgxpool.NewWithConfig(ctx, cfg.Copy())
+		require.NoError(t, openErr)
+		defer peer.Close()
+		storetest.Writers(t, store, New(peer))
+		bad := cfg.Copy()
+		bad.ConnConfig.Password = "incorrect-test-value"
+		denied, openErr := pgxpool.NewWithConfig(ctx, bad)
+		require.NoError(t, openErr)
+		defer denied.Close()
+		_, readErr := New(denied).LoadState(ctx, "restored-state")
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, readErr, &pgErr)
+		require.Equal(t, "28P01", pgErr.Code)
+	})
 	t.Run("clear ignores invalid old payload", func(t *testing.T) {
 		// Arrange: JSONB is valid but the checkpoint schema cannot decode.
 		id := "clear-undecodable"

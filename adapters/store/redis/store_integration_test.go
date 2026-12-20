@@ -17,24 +17,79 @@ import (
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
 	"github.com/skosovsky/contexty"
+	"github.com/skosovsky/contexty/internal/storetest"
 	"github.com/skosovsky/contexty/testutil"
 )
 
+var redisImages = []string{
+	"redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+	"redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2",
+}
+
 func TestIntegrationStore(t *testing.T) {
+	for _, image := range redisImages {
+		t.Run(image[:23], func(t *testing.T) { runIntegrationStore(t, image) })
+	}
+}
+
+func runIntegrationStore(t *testing.T, image string) {
 	requireDocker(t)
 	ctx := context.Background()
-	container, err := tcredis.Run(ctx, "redis:7-alpine")
+	container, err := tcredis.Run(ctx, image, tcredis.WithTLS())
+	testcontainers.CleanupContainer(t, container)
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, testcontainers.TerminateContainer(container))
-	})
 
 	endpoint, err := container.Endpoint(ctx, "")
 	require.NoError(t, err)
 
-	client := goredis.NewClient(&goredis.Options{Addr: endpoint})
+	opts := goredis.Options{
+		Addr:                  endpoint,
+		Protocol:              3,
+		TLSConfig:             container.TLSConfig(),
+		MaxRetries:            -1,
+		ContextTimeoutEnabled: true,
+	}
+	client := goredis.NewClient(&opts)
 	t.Cleanup(func() {
 		require.NoError(t, client.Close())
+	})
+	t.Run("published and authenticated", func(t *testing.T) {
+		checkRedis(t, client)
+		const authID = "reader-probe"
+		require.NoError(t, New(client).CommitState(ctx, authID, 0, contexty.ConversationDelta{}))
+		require.NoError(
+			t,
+			client.Do(ctx, "ACL", "SETUSER", "fixture-reader", "on", ">fixture-password", "~*", "+eval", "+get", "+client|setinfo", "+client|setname").
+				Err(),
+		)
+		readerOptions := goredis.Options{
+			Addr:       endpoint,
+			Protocol:   2,
+			TLSConfig:  container.TLSConfig(),
+			Username:   "fixture-reader",
+			Password:   "fixture-password",
+			MaxRetries: -1,
+		}
+		reader := goredis.NewClient(&readerOptions)
+		defer reader.Close()
+		read, readErr := New(reader).LoadState(ctx, authID)
+		require.NoError(t, readErr)
+		require.Equal(t, int64(1), read.Version())
+		deniedOptions := readerOptions
+		deniedOptions.Password = "incorrect-test-value"
+		denied := goredis.NewClient(&deniedOptions)
+		defer denied.Close()
+		_, readErr = New(denied).LoadState(ctx, authID)
+		require.ErrorContains(t, readErr, "WRONGPASS")
+		peer := goredis.NewClient(
+			&goredis.Options{Addr: endpoint, Protocol: 2, TLSConfig: container.TLSConfig(), MaxRetries: -1},
+		)
+		defer peer.Close()
+		info, infoErr := peer.ClientInfo(ctx).Result()
+		require.NoError(t, infoErr)
+		require.Equal(t, 2, info.Resp)
+		t.Logf("second writer RESP%d", info.Resp)
+		storetest.Writers(t, New(client), New(peer))
 	})
 	t.Run("positive submillisecond live PTTL", func(t *testing.T) {
 		for _, scenario := range []struct {
@@ -87,18 +142,26 @@ func TestIntegrationStore(t *testing.T) {
 						Err(),
 				)
 				limited := goredis.NewClient(
-					&goredis.Options{Addr: endpoint, Username: user, Password: "fixture-password"},
+					&goredis.Options{
+						Addr:      endpoint,
+						TLSConfig: container.TLSConfig(),
+						Username:  user,
+						Password:  "fixture-password",
+					},
 				)
 				t.Cleanup(func() { require.NoError(t, limited.Close()) })
 				store := New(limited, WithTTL(time.Hour))
 				id := user
+				initial, readErr := store.LoadState(ctx, id)
+				require.NoError(t, readErr)
+				require.Zero(t, initial.Version())
 				// Act: the failed write must not consume a revision or publish payload.
 				err := store.CommitState(ctx, id, 0, contexty.ConversationDelta{
 					Operation: contexty.DeltaAppendMessages,
 					Segment:   contexty.SegmentHistory,
 					Messages:  []contexty.Message{contexty.TextMessage(contexty.RoleUser, "not published")},
 				})
-				require.Error(t, err)
+				require.ErrorContains(t, err, "CHECKPOINT_WRITE_DENIED")
 				// Assert via the privileged reader, independently of the restricted connection.
 				exists, countErr := client.Exists(ctx, store.verKey(id), store.dataKey(id)).Result()
 				require.NoError(t, countErr)
@@ -480,4 +543,26 @@ func (c *livePTTLClient) Eval(ctx context.Context, script string, keys []string,
 	command := c.UniversalClient.Eval(ctx, observedScript, keys, args...)
 	c.milliseconds, _ = command.Int64() // Mutation errors are returned by the original command.
 	return command
+}
+
+func checkRedis(t *testing.T, client goredis.UniversalClient) {
+	t.Helper()
+	ctx := t.Context()
+	server, err := client.Info(ctx, "server").Result()
+	require.NoError(t, err)
+	_, versions, ok := strings.Cut(server, "redis_version:")
+	require.True(t, ok)
+	version, _, ok := strings.Cut(versions, "\r")
+	require.True(t, ok)
+	info, err := client.ClientInfo(ctx).Result()
+	require.NoError(t, err)
+	require.Equal(t, 3, info.Resp)
+	t.Logf("Redis %s RESP%d mTLS", version, info.Resp)
+	store := New(client, WithCodec(storetest.Codec()))
+	require.NoError(t, client.Set(ctx, store.dataKey("unversioned"), "{}", 0).Err())
+	_, missingErr := store.LoadState(ctx, "unversioned")
+	require.ErrorIs(t, missingErr, contexty.ErrUnavailable)
+	storetest.Published(t, store, func(t *testing.T, id string, v int64, wire []byte) {
+		require.NoError(t, client.MSet(ctx, store.verKey(id), v, store.dataKey(id), wire).Err())
+	})
 }

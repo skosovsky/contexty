@@ -126,3 +126,22 @@ under review. Rebuild the external consumer with the target Go executable,
 inspect `go version -m` and run `govulncheck -mode=binary -show traces,version`
 on that binary. Check the [published wire fixtures](../testdata/v0.13.4/README.md)
 separately before switching persisted data.
+
+### Checkpoint integration
+
+Use an isolated Docker daemon. No existing PostgreSQL or Redis instance is
+needed. Run from the repository root with the published testdata present.
+
+```sh
+make test-integration MODULES="adapters/store/postgres adapters/store/redis"
+```
+
+The store tests pin image digests in postgresImages and redisImages.
+They create disposable TLS material, check PostgreSQL extended queries
+with SCRAM channel binding, and exercise RESP3 and RESP2 on Redis.
+TestIntegrationStoreCluster starts three nodes in one disposable container
+and checks slot placement and CAS using mutual TLS. The host maps advertised
+ports to their Docker ports. Use the logged server versions and subtest
+results to validate each image when changing a digest. Never point the
+fixtures at an application database. The [checkpoint contract](checkpoint-store.md)
+describes recovery and the boundary for acknowledgement loss.

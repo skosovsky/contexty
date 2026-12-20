@@ -55,17 +55,16 @@ var (
 	// ErrConflictingCompileTargetFields is returned when a view target also sets segment/budget/formatter fields.
 	ErrConflictingCompileTargetFields = errors.New("contexty: conflicting compile target fields")
 
-	// ErrConversationVersionConflict is returned when a store write is rejected because
-	// the conversation was modified concurrently (optimistic concurrency).
-	// Do not retry the same write without a fresh LoadState: merge against the
-	// returned Version, then call ApplyDelta or ClearState again. This is not a
-	// transient outage and must not be conflated with [ErrUnavailable] or with context cancellation.
+	// ErrConversationVersionConflict rejects this attempt because the
+	// expected revision differs from the stored one. It cannot establish
+	// the outcome of an earlier attempt. Reconcile before deciding whether
+	// to issue a new operation.
 	ErrConversationVersionConflict = errors.New("contexty: conversation version conflict")
 
-	// ErrUnavailable indicates a transient storage failure (network I/O, client-side
-	// deadline via [context.DeadlineExceeded], dial/read timeouts, closed pools, etc.).
-	// Callers may retry with backoff when policy allows; use [errors.Is] to detect it.
-	// [context.Canceled] is usually not retried (the request was cancelled).
-	// Storage adapters wrap underlying errors so ErrUnavailable remains visible in the chain.
+	// ErrUnavailable reports storage failures such as timeouts, closed
+	// pools or an incomplete Redis checkpoint. Inspect the cause before
+	// retrying a read. A dispatched mutation may have committed despite
+	// this error. Reconcile its unique identity and exact projected data
+	// before acting on a new revision.
 	ErrUnavailable = errors.New("contexty: storage unavailable")
 )

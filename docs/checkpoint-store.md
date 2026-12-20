@@ -68,3 +68,80 @@ application message/artifact identities and exact expected checkpoint content;
 without sufficient evidence the outcome remains unknown. No blind reapply with
 a fresh token, durable operation journal, or cross-backend transaction is provided.
 Compile produces proposals and never commits checkpoint state automatically.
+
+## Driver contract
+
+LoadState returns an empty revision zero for an absent conversation. Read the
+checkpoint and its revision together. Supply that revision to CommitState or
+ClearState. A mismatched revision returns ErrConversationVersionConflict.
+A rejected second delta, cancellation before the operation or a failed
+projection leaves a live checkpoint unchanged. A deadline after dispatch is
+an unknown outcome. Never infer success from a newer revision alone. Use a
+unique operation identity in the application data and compare the entire
+projected result, including order and revision, before acknowledging it.
+Keep compile archives separately. Back up the version and data together.
+
+The host supplies an authenticated client, timeouts, retry policy and TLS.
+The integration targets are PostgreSQL 16 and 19 with pgx extended queries
+and Redis 7 and 8 with RESP2 or RESP3, including Cluster. Containers use
+disposable data. For a remote service require certificate and hostname
+verification. The original isolated PostgreSQL fixture disabled TLS and
+did not set require_auth or require channel binding. No example configures
+these options. [GHSA-95fj-3fxw-g62g](https://github.com/jackc/pgx/security/advisories/GHSA-95fj-3fxw-g62g)
+concerns hosts relying on those controls without verifying server identity
+on pgx v5.9.0 through v5.11.0. Upgrade to v5.13.0 and verify the server even
+when authentication is mandatory.
+
+### Recovery example
+
+Stop writers and invalidate outstanding tokens before restoring a backup.
+Use a fresh namespace. Restore the PostgreSQL row or the Redis revision
+and payload together. An explicit revision of zero is valid in a restored
+pair. A payload without a revision fails with ErrUnavailable. Preserve TTL
+policy and never expire the Redis revision. Check the projected bytes and
+version before enabling writers. Do not edit the version to resolve a CAS
+conflict.
+
+For example, given an authenticated store, application codec and a batch
+containing a unique message ID, compute the expected durable result first.
+
+```go
+before, err := store.LoadState(ctx, id)
+if err != nil {
+    return err
+}
+next, err := contexty.ApplyDeltas(before, batch...)
+if err != nil {
+    return err
+}
+projected, err := contexty.ProjectCheckpoint(next, serializer, profile)
+if err != nil {
+    return err
+}
+version, err := contexty.NextConversationVersion(before.Version())
+if err != nil {
+    return err
+}
+expected, err := codec.Encode(projected.WithVersion(version))
+if err != nil {
+    return err
+}
+err = store.CommitState(ctx, id, before.Version(), batch...)
+if err == nil {
+    return nil
+}
+// The host supplies a fresh bounded read context for reconciliation.
+observed, readErr := store.LoadState(readCtx, id)
+if readErr == nil {
+    actual, encodeErr := codec.Encode(observed)
+    if encodeErr == nil && bytes.Equal(expected, actual) {
+        return nil
+    }
+}
+return err
+```
+
+Use this reconciliation only when the unique ID survives projection and
+cannot be written by a different operation. Otherwise retain the original
+failure. Configure transport retries explicitly. Cluster slot redirection
+may be necessary even with retries disabled on individual Redis nodes.
