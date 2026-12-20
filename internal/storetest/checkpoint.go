@@ -8,13 +8,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/contexty"
 )
@@ -31,7 +30,7 @@ func (p payload) CloneExtension() contexty.Extension { p.Wire = bytes.Clone(p.Wi
 
 func decoder(kind string) func([]byte) (contexty.Extension, error) {
 	return func(data []byte) (contexty.Extension, error) {
-		p := payload{kind: kind}
+		p := payload{kind: kind, Wire: nil, Digest: ""}
 		if err := json.Unmarshal(data, &p); err != nil {
 			return nil, err
 		}
@@ -52,7 +51,7 @@ func Codec() contexty.ConversationCodec {
 		decoder("host.chat_state"),
 	)
 	return contexty.ConversationCodec{
-		Extensions: reg,
+		Extensions: reg, Provenance: nil,
 		OpaqueProfile: contexty.Descriptor{
 			ID:       `{"provider":"fixture","endpoint":"https://fixture.invalid","model":"offline"}`,
 			Revision: "fixed",
@@ -68,40 +67,41 @@ func Published(t *testing.T, store contexty.ConversationStateStore, put func(*te
 		t.Run(name, func(t *testing.T) {
 			// Arrange a restored v0.13.4 projection at its original revision.
 			raw, err := os.ReadFile("../../../testdata/v0.13.4/" + name + ".json")
-			require.NoError(t, err)
+			requireSuccess(t, err)
 			original, err := codec.Decode(raw)
-			require.NoError(t, err)
+			requireSuccess(t, err)
 			expected, err := contexty.ProjectCheckpoint(
 				original,
-				contexty.JSONSerializer{Extensions: codec.Extensions},
+				contexty.JSONSerializer{Extensions: codec.Extensions, Provenance: nil},
 				codec.OpaqueProfile,
 			)
-			require.NoError(t, err)
+			requireSuccess(t, err)
 			wire, err := codec.Encode(expected)
-			require.NoError(t, err)
-			require.Equal(t, raw, wire)
+			requireSuccess(t, err)
+			requireEqual(t, raw, wire)
 			id := "restored-" + name
 			put(t, id, expected.Version(), wire)
 
 			// Act and assert the complete canonical bytes before and after a no-op CAS.
 			check := func(id string, want contexty.ConversationState) {
 				got, loadErr := store.LoadState(t.Context(), id)
-				require.NoError(t, loadErr)
+				requireSuccess(t, loadErr)
 				actual, encodeErr := codec.Encode(got)
-				require.NoError(t, encodeErr)
+				requireSuccess(t, encodeErr)
 				target, encodeErr := codec.Encode(want)
-				require.NoError(t, encodeErr)
-				require.Equal(t, target, actual)
+				requireSuccess(t, encodeErr)
+				requireEqual(t, target, actual)
 			}
 			check(id, expected)
-			require.NoError(t, store.CommitState(t.Context(), id, expected.Version(), contexty.ConversationDelta{}))
+			var noop contexty.ConversationDelta
+			requireSuccess(t, store.CommitState(t.Context(), id, expected.Version(), noop))
 			updated := expected.WithVersion(expected.Version() + 1)
 			check(id, updated)
 			// Back up the live checkpoint and restore a separate namespace.
 			saved, loadErr := store.LoadState(t.Context(), id)
-			require.NoError(t, loadErr)
+			requireSuccess(t, loadErr)
 			backup, encodeErr := codec.Encode(saved)
-			require.NoError(t, encodeErr)
+			requireSuccess(t, encodeErr)
 			put(t, id+"-copy", saved.Version(), backup)
 			check(id+"-copy", updated)
 		})
@@ -109,23 +109,23 @@ func Published(t *testing.T, store contexty.ConversationStateStore, put func(*te
 	// Arrange malformed checkpoints with independently valid artifact contents.
 	artifact := contexty.NewMemoryBlock("same", contexty.TextPayload("fact")).ContextArtifact
 	wire, err := codec.Encode(contexty.EmptyState().WithArtifacts([]contexty.ContextArtifact{artifact}))
-	require.NoError(t, err)
+	requireSuccess(t, err)
 	var fields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(wire, &fields))
+	requireSuccess(t, json.Unmarshal(wire, &fields))
 	var list []json.RawMessage
-	require.NoError(t, json.Unmarshal(fields["artifacts"], &list))
-	require.Len(t, list, 1)
+	requireSuccess(t, json.Unmarshal(fields["artifacts"], &list))
+	requireEqual(t, 1, len(list))
 	fields["artifacts"], err = json.Marshal(append(list, list[0]))
-	require.NoError(t, err)
+	requireSuccess(t, err)
 	duplicate, err := json.Marshal(fields)
-	require.NoError(t, err)
+	requireSuccess(t, err)
 	put(t, "duplicate", 0, duplicate)
 	put(t, "missing-schema", 0, []byte(`{"version":0,"segments":{}}`))
 	// Act / Assert.
 	_, err = store.LoadState(t.Context(), "duplicate")
-	require.ErrorIs(t, err, contexty.ErrInvalidCheckpoint)
+	requireCause(t, err, contexty.ErrInvalidCheckpoint)
 	_, err = store.LoadState(t.Context(), "missing-schema")
-	require.ErrorIs(t, err, contexty.ErrUnsupportedCheckpointSchema)
+	requireCause(t, err, contexty.ErrUnsupportedCheckpointSchema)
 }
 
 func appendID(id string) contexty.ConversationDelta {
@@ -134,7 +134,7 @@ func appendID(id string) contexty.ConversationDelta {
 	return contexty.ConversationDelta{
 		Operation: contexty.DeltaAppendMessages,
 		Segment:   contexty.SegmentHistory,
-		Messages:  []contexty.Message{m},
+		Messages:  []contexty.Message{m}, ArtifactIDs: nil, MessageIDs: nil, Artifact: nil, ToolRound: nil,
 	}
 }
 
@@ -143,28 +143,31 @@ func Writers(t *testing.T, a, b contexty.ConversationStateStore) {
 	t.Helper()
 	ctx := t.Context()
 	const id = "two-writers"
-	require.NoError(t, a.CommitState(ctx, id, 0, appendID("base")))
+	requireSuccess(t, a.CommitState(ctx, id, 0, appendID("base")))
 	load := func(store contexty.ConversationStateStore) contexty.ConversationState {
 		got, err := store.LoadState(ctx, id)
-		require.NoError(t, err)
+		requireSuccess(t, err)
 		return got
 	}
 	v := load(a)
-	require.Equal(t, v, load(b))
+	requireEqual(t, v, load(b))
 	delta := appendID("first")
-	invalid := contexty.ConversationDelta{Operation: "invalid"}
-	require.Error(t, a.CommitState(ctx, id, v.Version(), delta, invalid))
-	require.Equal(t, v, load(b))
-	require.ErrorIs(t, a.CommitState(ctx, id, v.Version()), contexty.ErrEmptyCheckpointCommit)
-	require.Equal(t, v, load(b))
+	var invalid contexty.ConversationDelta
+	invalid.Operation = "invalid"
+	if a.CommitState(ctx, id, v.Version(), delta, invalid) == nil {
+		t.Fatal("invalid batch committed")
+	}
+	requireEqual(t, v, load(b))
+	requireCause(t, a.CommitState(ctx, id, v.Version()), contexty.ErrEmptyCheckpointCommit)
+	requireEqual(t, v, load(b))
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	require.ErrorIs(t, a.CommitState(canceled, id, v.Version(), delta), context.Canceled)
-	require.Equal(t, v, load(b))
+	requireCause(t, a.CommitState(canceled, id, v.Version(), delta), context.Canceled)
+	requireEqual(t, v, load(b))
 	expired, stop := context.WithDeadline(ctx, time.Unix(1, 0))
 	defer stop()
-	require.ErrorIs(t, a.CommitState(expired, id, v.Version(), delta), context.DeadlineExceeded)
-	require.Equal(t, v, load(b))
+	requireCause(t, a.CommitState(expired, id, v.Version(), delta), context.DeadlineExceeded)
+	requireEqual(t, v, load(b))
 
 	// Act on the same observed revision.
 	start := make(chan struct{})
@@ -178,48 +181,82 @@ func Writers(t *testing.T, a, b contexty.ConversationStateStore) {
 	// Assert exact winner and no side effects from a stale clear.
 	winner := delta
 	if firstErr != nil {
-		require.ErrorIs(t, firstErr, contexty.ErrConversationVersionConflict)
-		require.NoError(t, secondErr)
+		requireCause(t, firstErr, contexty.ErrConversationVersionConflict)
+		requireSuccess(t, secondErr)
 		winner = other
 	} else {
-		require.ErrorIs(t, secondErr, contexty.ErrConversationVersionConflict)
+		requireCause(t, secondErr, contexty.ErrConversationVersionConflict)
 	}
 	expected, err := contexty.ApplyDelta(v, winner)
-	require.NoError(t, err)
+	requireSuccess(t, err)
 	expected = expected.WithVersion(v.Version() + 1)
-	require.Equal(t, expected, load(a))
-	require.ErrorIs(t, b.ClearState(ctx, id, v.Version()), contexty.ErrConversationVersionConflict)
-	require.Equal(t, expected, load(b))
+	requireEqual(t, expected, load(a))
+	requireCause(t, b.ClearState(ctx, id, v.Version()), contexty.ErrConversationVersionConflict)
+	requireEqual(t, expected, load(b))
 
+	checkLostReplies(t, a, b, id, load)
+}
+
+func checkLostReplies(
+	t *testing.T,
+	a, b contexty.ConversationStateStore,
+	id string,
+	load func(contexty.ConversationStateStore) contexty.ConversationState,
+) {
+	t.Helper()
+	ctx := t.Context()
+	const after = "after"
+	const otherWriter = "other-writer"
 	// Simulate losing a reply on either side of dispatch at the host boundary.
-	for _, phase := range []string{"before", "other-writer", "same-id", "after"} {
+	for _, phase := range []string{"before", otherWriter, "same-id", after} {
 		prior := load(a)
 		pending := appendID("unique-" + phase)
 		want, applyErr := contexty.ApplyDelta(prior, pending)
-		require.NoError(t, applyErr)
+		requireSuccess(t, applyErr)
 		want = want.WithVersion(prior.Version() + 1)
 		send := func() error {
 			switch phase {
-			case "other-writer":
-				require.NoError(t, b.CommitState(ctx, id, prior.Version(), appendID("intervening")))
+			case otherWriter:
+				requireSuccess(t, b.CommitState(ctx, id, prior.Version(), appendID("intervening")))
 			case "same-id":
 				mismatch := appendID("different")
 				mismatch.Messages[0].ID = pending.Messages[0].ID
-				require.NoError(t, b.CommitState(ctx, id, prior.Version(), mismatch))
-			case "after":
-				require.NoError(t, a.CommitState(ctx, id, prior.Version(), pending))
+				requireSuccess(t, b.CommitState(ctx, id, prior.Version(), mismatch))
+			case after:
+				requireSuccess(t, a.CommitState(ctx, id, prior.Version(), pending))
 			}
 			return context.DeadlineExceeded
 		}
-		require.ErrorIs(t, send(), context.DeadlineExceeded)
+		requireCause(t, send(), context.DeadlineExceeded)
 		observed := load(b)
-		require.Equal(t, phase == "after", reflect.DeepEqual(want, observed))
+		requireEqual(t, phase == after, reflect.DeepEqual(want, observed))
 		if phase == "before" {
-			require.Equal(t, prior, observed)
+			requireEqual(t, prior, observed)
 		}
-		if phase == "other-writer" {
-			require.Equal(t, want.Version(), observed.Version())
+		if phase == otherWriter {
+			requireEqual(t, want.Version(), observed.Version())
 		}
-		require.Equal(t, observed, load(a))
+		requireEqual(t, observed, load(a))
+	}
+}
+
+func requireSuccess(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireCause(t *testing.T, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+}
+
+func requireEqual[T any](t *testing.T, want, got T) {
+	t.Helper()
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("unexpected %T value", got)
 	}
 }
