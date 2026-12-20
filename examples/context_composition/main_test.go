@@ -16,6 +16,8 @@ func TestComposition(t *testing.T) {
 	report, err := runComposition(ctx)
 	// Assert: the preview and summary do not masquerade as the original evidence.
 	require.NoError(t, err)
+	require.Equal(t, 2219, report.OriginalBytes)
+	require.True(t, report.PartialRefused)
 	require.Greater(t, report.OriginalBytes, len(report.Preview))
 	require.NotContains(t, report.Preview, "4317")
 	require.NotContains(t, report.Summary, "4317")

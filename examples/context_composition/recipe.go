@@ -247,6 +247,8 @@ func runComposition(
 		},
 		Budget: contexty.EffectiveInputBudget(restoreLimit),
 	}
+	// MaxBytes bounds an entire object. It cannot select a prefix.
+	report.PartialRefused = rejectPartial(ctx, store, request)
 	bounded := request
 	bounded.Limits.MaxBytes = 1
 	_, err = resolver.Resolve(ctx, bounded)
@@ -316,4 +318,12 @@ func estimateProfile() contexty.EstimateProfile {
 		Fallback:     nil,
 		Extensions:   nil,
 	}
+}
+
+func rejectPartial(ctx context.Context, store *memory.Store, request contexty.BlobResolveRequest) bool {
+	partial, getErr := store.Get(
+		ctx,
+		contexty.BlobGetRequest{ScopeRef: scope, Object: request.Blob.Object, MaxBytes: request.Blob.Length - 1},
+	)
+	return errors.Is(getErr, contexty.ErrBlobSizeLimit) && len(partial.Bytes) == 0
 }

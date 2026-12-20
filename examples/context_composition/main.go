@@ -27,6 +27,7 @@ func main() {
 }
 
 type compositionReport struct {
+	PartialRefused   bool         `json:"partial_refused"`
 	OriginalBytes    int          `json:"original_bytes"`
 	Preview          string       `json:"preview"`
 	Summary          string       `json:"summary"`

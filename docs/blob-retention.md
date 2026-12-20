@@ -69,3 +69,23 @@ do not require a backend. Availability is checked at replay time, not guaranteed
 forever: the host must keep claims active through consumption of returned refs.
 
 See the executable `ExampleStore` and race tests in `adapters/blob/memory`.
+
+## Moving inline evidence to a reference
+
+Preserve the authorized original and its revision in the host journal first.
+Keep completed tool results intact. In `examples/context_composition`,
+NewBlobThresholdPolicy bounds inline and stored content. ProjectArtifact calls
+BlobOffloader.Project on a separate retrieval artifact. Persist the returned
+reference, source identity and retention claim with the new checkpoint only
+after successful storage and verification. On failure keep the prior checkpoint
+and reconcile unclaimed objects under the host retention policy. Migrate
+readers to resolve the reference with fresh scope, revision, media, byte and
+budget checks. Verify the entire original before retiring inline copies under
+policy. Honor revocation and deletion across originals, previews and claims.
+
+TestComposition restores all 2219 text bytes after compaction. The typed blob
+includes serialization overhead. The memory store refuses Get with MaxBytes
+one below the stored length and returns zero bytes. It authorizes a whole
+object and verifies no independently addressable range. No offset API follows
+from this experiment. Use [individually verified ranges](resource-content.md#report-ranges-and-version-choice)
+when only a portion may be read.

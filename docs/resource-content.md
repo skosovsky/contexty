@@ -305,3 +305,62 @@ refs fail export. A payload ref grants disclosure of the original canonical type
 body, not the output-policy representation; select only messages when handing off
 the accepted prompt. Neither sanitization nor metadata allowlisting rewrites that
 canonical body.
+
+## Report ranges and version choice
+
+Run `go test -count=2 -v ./examples/progressive_disclosure ./examples/context_composition`.
+In TestReportRestart the host splits title, date, units and 4317 into two
+separately encoded retrieval artifacts. The ordered index has one descriptor per
+inclusive pair of lines (report/1-2 and report/3-4), revision v1, typed length
+and ContentRef. Both carry the same SourceRef for reports/report/v1.
+The host retains the primary data and authoritative catalog independently.
+Only a summary survives in the conversation checkpoint. Restore the index,
+select lines 3–4 and compare with the current catalog. The in-memory fixture
+recreates the reader after a codec round trip. It models restart without
+claiming durable storage. The reader checks the current scope and grant before
+lookup and again before delivery. It bounds and verifies the complete selected
+artifact. A changed grant, revision, length, digest or cancellation stops delivery.
+Host formulas, domain types, storage, revision naming and authorization stay
+outside the library. In production read a bounded immutable object under the
+authorized revision, then recheck at every later use.
+
+TestOneVersion uses a separate synthetic full document ABCDE-FGHI and its FGHI
+excerpt. They share a source revision and have distinct MessageContentRefs.
+Empty before/after markers verify order at zero rune cost. Both implementations
+use the same four decisions (full fits, mandatory overflow, excerpt fits,
+neither fits). Priority alone could admit both at 14. The host explicitly
+chooses one alternative before packing.
+
+| Limit | Output | Measured runes | Host reason | Candidates recorded by preselection / policy |
+| --- | --- | --- | --- | --- |
+| 14 | full | 10 | prefer_full | 3 / 4 |
+| 4 | excerpt | 4 | full_over_budget | 3 / 4 |
+| 3 | neither | 0 | both_over_budget | 2 / 4 |
+| 4, full required | failure | 10 required | required_full | no result |
+
+Preselection handles the mandatory rejection itself. SelectionPolicy marks
+the original required and obtains BudgetSelection. It retains both candidate
+references and the not_selected reason on success. Keep the host reason too,
+since it explains the particular choice. No new API. The same four branches
+produce the same ordered, source-linked payload on repeat. Existing selection
+already retains more evidence when that matters. A summary cannot stand in
+for a mandatory original.
+
+### Consumer handoff
+
+* ragy owns retrieval and ranking. Return scoped IDs and revisions. Verify
+  every mandatory fragment against actual compiled output and source references.
+  A hit, a selected candidate or even a compiled payload cannot prove delivery.
+  The host must check the final outbound request and record completion from
+  the receiving boundary. Fail the required operation on a missing fragment.
+* memy owns canonical text, revision checks, source validity and Forget.
+  Reauthorize before compiling projections. Discard index snippets, wrong
+  revisions and revoked candidates. A local offline consumer probe with a
+  synthetic ragy search and real memy registry compiled only canonical knowledge.
+  After a source change it produced zero projections and an error matching
+  both memy.ErrSourceUnavailable and memy.ErrStaleInput. After Forget it
+  filtered both candidates and made no further compilation. Check the owner's
+  version when integrating. No live retrieval or model delivery was tested.
+
+The adapters remain with their consumers. See [blob retention](blob-retention.md#moving-inline-evidence-to-a-reference)
+for the whole-object alternative.
