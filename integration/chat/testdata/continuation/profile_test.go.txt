@@ -1,0 +1,372 @@
+package host
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	c "github.com/skosovsky/contexty"
+	ch "github.com/skosovsky/contexty/integration/chat"
+	p "github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/adapter/gemini"
+	g "google.golang.org/genai"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+)
+
+var dst = p.ProfileIdentity{Provider: "gemini", Endpoint: "https://fixture.invalid", Model: "fixture"}
+var key = owner{"org", "user", "thread"}
+var now = time.Unix(100, 0).UTC()
+
+func TestImportedGeminiSignature(t *testing.T) {
+	for name, parts := range map[string][]*g.Part{
+		"text":     {{Text: "first", ThoughtSignature: []byte{1, 2}}},
+		"separate": {{Text: "first"}, {ThoughtSignature: []byte{1, 2}}},
+		"middle":   {{Text: "a"}, {ThoughtSignature: []byte{0, 1, 0}}, {Text: "b"}, {Text: "c"}},
+		"first":    {{ThoughtSignature: []byte{0, 1, 0}}, {Text: "b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Arrange.
+			a := gemini.New(gemini.WithModel(dst.Model), gemini.WithProfiles(dst.Endpoint))
+			raw := &g.GenerateContentResponse{Candidates: []*g.Candidate{{Content: &g.Content{Parts: parts}, FinishReason: g.FinishReasonStop}}}
+			// Act.
+			response, err := a.ParseResponseForProfile(raw, dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := response.AssistantMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages, ids, err := ch.NewMapper(dst).Import([]ch.Record{{ID: "a", Message: msg}}, now)
+			// Assert.
+			if len(msg.ProviderState) != 1 || len(msg.Content) != len(parts) {
+				t.Fatal("wrong cardinality", len(msg.Content))
+			}
+			pos := msg.ProviderState[0].PartIndex
+			var signed g.Part
+			if json.Unmarshal(msg.ProviderState[0].Envelope.Payload, &signed) != nil || !msg.ProviderState[0].Envelope.Required || len(signed.ThoughtSignature) == 0 || !bytes.Equal(signed.ThoughtSignature, parts[pos].ThoughtSignature) {
+				t.Fatal("signature", pos, len(msg.ProviderState[0].Envelope.Payload))
+			}
+			if name == "text" {
+				if err != nil || len(messages) != 1 || !slices.Equal(ids, []string{"state:a"}) {
+					t.Fatal(err)
+				}
+			} else {
+				reasoning, ok := msg.Content[pos].(p.ReasoningPart)
+				if !ok || reasoning.Text != "" || !errors.Is(err, ch.ErrUnsupported) || len(messages)+len(ids) != 0 {
+					t.Fatal("reasoning", err)
+				}
+			}
+			roundTrip(t, msg)
+		})
+	}
+}
+
+func TestDistinctReasoning(t *testing.T) {
+	// Arrange.
+	expiry := now.Add(time.Minute)
+	msg := p.ChatMessage{Role: p.RoleAssistant, Content: []p.ContentPart{p.ReasoningPart{Text: "summary"}, p.TextPart{Text: "answer"}}, ProviderState: []p.PartState{{PartIndex: 0, Envelope: p.ProviderEnvelope{Format: p.ProviderStateFormat, Scope: dst, Codec: "fixture/v1", Payload: []byte{0, 255, 7}, Required: true, ExpiresAt: &expiry}}}}
+	// Act and assert.
+	roundTrip(t, msg)
+	msg.Content = msg.Content[1:]
+	msg.ProviderState = nil
+	if _, _, err := capture(registered(dst), key, []c.Message{{ID: "question", Role: c.RoleUser}}, ch.Record{ID: "a", Message: msg}, now); err == nil {
+		t.Fatal("absent signature")
+	}
+}
+
+func prior() []ch.Record {
+	return []ch.Record{
+		{ID: "instructions", Message: p.ChatMessage{Role: p.RoleDeveloper, Content: []p.ContentPart{p.TextPart{Text: "stable"}}}},
+		{ID: "user", Message: p.ChatMessage{Role: p.RoleUser, Content: []p.ContentPart{p.TextPart{Text: "question"}}}},
+		{ID: "call", Message: p.ChatMessage{Role: p.RoleAssistant, Content: []p.ContentPart{p.ToolCallPart{ID: "c", Name: "lookup", Args: `{ "n" : 9007199254740993 }`}}}},
+		{ID: "reply", Message: p.ChatMessage{Role: p.RoleTool, Content: []p.ContentPart{p.ToolResultPart{ToolCallID: "c", Name: "lookup", Content: []p.ContentPart{p.TextPart{Text: "item"}}}}}},
+	}
+}
+func codec(m ch.Mapper) c.ConversationCodec {
+	return c.ConversationCodec{Extensions: m.Codec.Extensions, OpaqueProfile: m.Profile}
+}
+func roundTrip(t *testing.T, msg p.ChatMessage) {
+	t.Helper()
+	// Arrange. Keep the complete signed prefix, trim an unrelated tail.
+	m := registered(dst)
+	records := prior()
+	prefix, _, err := m.Import(records, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := ch.Record{ID: "a", Message: msg, SourceRefs: []c.SourceRef{{Namespace: "fixture", ID: "source"}}}
+	carrier, r, err := capture(m, key, prefix, record, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := []p.ChatMessage{}
+	for _, v := range records {
+		native = append(native, v.Message)
+	}
+	before, err := serialize(append(native, msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := append(prefix, carrier, c.Message{ID: "tail", Role: c.RoleUser, Parts: []c.ContentPart{c.TextPart{Text: "omit"}}})
+	state := c.EmptyState().WithSegment(c.SegmentHistory, all[:len(all)-1])
+	// Act.
+	raw, err := codec(m).Encode(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = codec(ch.NewMapper(dst)).Decode(raw); err == nil {
+		t.Fatal("unregistered codec")
+	}
+	for pass := range 2 {
+		m = registered(dst)
+		saved, err := codec(m).Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages := saved.Segment(c.SegmentHistory)
+		after, err := r.export(m, key, messages, r.IDs, now)
+		// Assert.
+		if err != nil || !bytes.Equal(before, after) || !reflect.DeepEqual(messages[len(messages)-1].SourceRefs, record.SourceRefs) {
+			t.Fatal("roundtrip", err, len(before), len(after))
+		}
+		t.Logf("pass=%d wire=%d restored=%d checkpoint=%d equal=true", pass, len(before), len(after), len(raw))
+		blocked(t, m, r, messages, msg.ProviderState[0].Envelope.ExpiresAt)
+		raw, err = codec(m).Encode(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func blocked(t *testing.T, m ch.Mapper, r checkpoint, all []c.Message, expiry *time.Time) {
+	t.Helper()
+	calls := 0
+	try := func(dst p.ProfileIdentity, k owner, items []c.Message, ids []string, at time.Time) {
+		if b, err := r.export(registered(dst), k, items, ids, at); err == nil || b != nil {
+			calls++
+		}
+	}
+	for _, change := range []func([]c.Message){
+		func(v []c.Message) { v[0].Role = c.RoleUser },
+		func(v []c.Message) { v[1].Parts = []c.ContentPart{c.TextPart{Text: "edited"}} },
+		func(v []c.Message) { v[0], v[1] = v[1], v[0] },
+		func(v []c.Message) {
+			s := v[4].Extensions[0].(c.OpaqueState)
+			s.Codec.Revision = "other"
+			v[4].Extensions[0] = s
+		},
+		func(v []c.Message) { s := v[4].Extensions[0].(c.OpaqueState); s.Payload.(payload).Wire[1] ^= 1 },
+		func(v []c.Message) { v[4].SourceRefs[0].ID = "changed" },
+	} {
+		v := make([]c.Message, len(all))
+		for i := range all {
+			v[i] = all[i].Clone()
+		}
+		change(v)
+		try(dst, key, v, r.IDs, now)
+	}
+	for _, k := range []owner{{"other", "user", "thread"}, {"org", "other", "thread"}} {
+		try(dst, k, all, r.IDs, now)
+	}
+	model, endpoint := dst, dst
+	model.Model = "other"
+	endpoint.Endpoint = "https://other.invalid"
+	try(model, key, all, r.IDs, now)
+	try(endpoint, key, all, r.IDs, now)
+	try(dst, key, all[:4], r.IDs, now)
+	try(dst, key, all[:4], nil, now)
+	if expiry != nil {
+		if _, err := r.export(m, key, all, r.IDs, expiry.Add(-time.Nanosecond)); err != nil {
+			t.Fatal(err)
+		}
+		try(dst, key, all, r.IDs, *expiry)
+		try(dst, key, all, r.IDs, expiry.Add(time.Second))
+	}
+	if calls != 0 {
+		t.Fatal("unexpected dispatch", calls)
+	}
+}
+
+func TestIncompleteGeneration(t *testing.T) {
+	// Arrange. A generation token is unrelated to a thought signature.
+	a := gemini.New(gemini.WithModel(dst.Model), gemini.WithProfiles(dst.Endpoint))
+	raw := &g.GenerateContentResponse{Candidates: []*g.Candidate{{Content: &g.Content{Parts: []*g.Part{{Text: "partial"}}}, FinishReason: g.FinishReasonContinuation, ContinuationToken: []byte{7, 0, 8}}}}
+	// Act.
+	response, parseErr := a.ParseResponseForProfile(raw, dst)
+	m := ch.NewMapper(dst)
+	store := c.NewMemoryConversationStateStore()
+	turn := c.TextMessage(c.RoleUser, "question")
+	turn.ID = "turn"
+	err := m.CommitTerminal(t.Context(), store, "thread", 0, turn, response, true, now)
+	saved, loadErr := store.LoadState(t.Context(), "thread")
+	// Assert.
+	if response == nil && parseErr == nil || response != nil && (response.Outcome == p.OutcomeCompleted || len(response.ProviderState) > 0) || !errors.Is(err, ch.ErrIncomplete) || loadErr != nil || saved.Version() != 0 || len(saved.Segment(c.SegmentHistory)) != 0 {
+		t.Fatal("incomplete accepted", parseErr, err, loadErr)
+	}
+	t.Logf("parse error=%t incomplete commit rejected", parseErr != nil)
+}
+
+func TestHostIsolation(t *testing.T) {
+	// Arrange. Authorization and deduplication live outside the checkpoint.
+	m := registered(dst)
+	prefix, _, err := m.Import(prior(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefix[0].Role != c.RoleDeveloper {
+		t.Fatal("instructions")
+	}
+	msg := p.ChatMessage{Role: p.RoleAssistant, Content: []p.ContentPart{p.ReasoningPart{Text: "private"}}, ProviderState: []p.PartState{{PartIndex: 0, Envelope: p.ProviderEnvelope{Format: p.ProviderStateFormat, Scope: dst, Codec: "fixture/v1", Payload: []byte{0, 1}, Required: true}}}}
+	carrier, r, err := capture(m, key, prefix, ch.Record{ID: "r", Message: msg}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := append(prefix, carrier)
+	raw, err := codec(m).Encode(c.EmptyState().WithSegment(c.SegmentHistory, all))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := true
+	applied := map[string]bool{}
+	effects, approvals := 0, 0
+	write := func(k owner, messages []c.Message, operation string) bool {
+		if _, err := r.export(m, k, messages, r.IDs, now); err != nil || !approved || applied[operation] {
+			return false
+		}
+		approvals++
+		approved = false
+		applied[operation] = true
+		effects++
+		return true
+	}
+	// Act.
+	if !write(key, all, "write") {
+		t.Fatal("initial write")
+	}
+	saved, err := codec(registered(dst)).Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := saved.Segment(c.SegmentHistory)
+	if write(key, restored, "another") || approved {
+		t.Fatal("approval restored")
+	}
+	approved = true
+	edited := saved.Segment(c.SegmentHistory)
+	edited[0].Parts = []c.ContentPart{c.TextPart{Text: "different"}}
+	// Assert. Even a fresh grant cannot repeat an applied operation.
+	if write(key, restored, "write") || write(owner{"org", "other", "thread"}, restored, "new") || write(owner{"other", "user", "thread"}, restored, "new") || write(key, edited, "new") || effects != 1 || approvals != 1 {
+		t.Fatal("repeated effect or grant")
+	}
+}
+
+func TestSecondCarrierOutsideProfile(t *testing.T) {
+	// Arrange.
+	m := registered(dst)
+	prefix, _, err := m.Import(prior(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := p.ChatMessage{Role: p.RoleAssistant, Content: []p.ContentPart{p.ReasoningPart{}}, ProviderState: []p.PartState{{PartIndex: 0, Envelope: p.ProviderEnvelope{Format: p.ProviderStateFormat, Scope: dst, Codec: "fixture/v1", Payload: []byte{0, 1}, Required: true}}}}
+	first, _, err := capture(m, key, prefix, ch.Record{ID: "first", Message: msg}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Act. A later turn cannot reuse the prototype's carrier as a standard prefix.
+	turn, _, err := m.Import([]ch.Record{prior()[1]}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn[0].ID = "next"
+	_, _, err = capture(m, key, append(prefix, first, turn[0]), ch.Record{ID: "second", Message: msg}, now)
+	// Assert.
+	if !errors.Is(err, p.ErrStateUnavailable) {
+		t.Fatal("unexpected second carrier outcome", err)
+	}
+}
+
+func TestCarrierConstraints(t *testing.T) {
+	for _, name := range []string{"source", "pending"} {
+		t.Run(name, func(t *testing.T) {
+			// Arrange.
+			m := registered(dst)
+			prefix, _, err := m.Import(prior(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := p.ChatMessage{Role: p.RoleAssistant, Content: []p.ContentPart{p.ReasoningPart{Text: "summary"}}, ProviderState: []p.PartState{{PartIndex: 0, Envelope: p.ProviderEnvelope{Format: p.ProviderStateFormat, Scope: dst, Codec: "fixture/v1", Payload: []byte{0, 1}, Required: true}}}}
+			record := ch.Record{ID: "a", Message: msg}
+			if name == "source" {
+				record.SourceRefs = []c.SourceRef{{ID: string([]byte{255})}}
+			} else {
+				record.Message.Content = append(record.Message.Content, p.ToolCallPart{ID: "pending", Name: "lookup", Args: "{}"})
+			}
+			// Act.
+			_, _, err = capture(m, key, prefix, record, now)
+			// Assert.
+			if !errors.Is(err, denied) {
+				t.Fatal("expected carrier rejection", err)
+			}
+		})
+	}
+}
+
+func TestOriginalArguments(t *testing.T) {
+	// Arrange.
+	m := registered(dst)
+	prefix, _, err := m.Import(prior(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix[2].Extensions = nil
+	msg := p.ChatMessage{Role: p.RoleAssistant, Content: []p.ContentPart{p.ReasoningPart{}}, ProviderState: []p.PartState{{PartIndex: 0, Envelope: p.ProviderEnvelope{Format: p.ProviderStateFormat, Scope: dst, Codec: "fixture/v1", Payload: []byte{0, 1}, Required: true}}}}
+	carrier, r, err := capture(m, key, prefix, ch.Record{ID: "a", Message: msg}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := append(prefix, carrier)
+	before, err := r.export(m, key, all, r.IDs, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Act.
+	raw, err := codec(m).Encode(c.EmptyState().WithSegment(c.SegmentHistory, all))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := codec(m).Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := r.export(m, key, state.Segment(c.SegmentHistory), r.IDs, now)
+	// Assert.
+	if err == nil || after != nil {
+		t.Fatal("expected refusal after compaction", bytes.Equal(before, after))
+	}
+}
+
+func TestPrototypeExpiryOffset(t *testing.T) {
+	// Arrange.
+	m := registered(dst)
+	prefix, _, err := m.Import(prior(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := now.Add(time.Minute).In(time.FixedZone("offset", 30))
+	msg := p.ChatMessage{Role: p.RoleAssistant, Content: []p.ContentPart{p.ReasoningPart{}}, ProviderState: []p.PartState{{PartIndex: 0, Envelope: p.ProviderEnvelope{Format: p.ProviderStateFormat, Scope: dst, Codec: "fixture/v1", Payload: []byte{0, 1}, Required: true, ExpiresAt: &expiry}}}}
+	// Act.
+	carrier, r, err := capture(m, key, prefix, ch.Record{ID: "a", Message: msg}, now)
+	// Assert.
+	if err == nil {
+		_, exportErr := r.export(m, key, append(prefix, carrier), r.IDs, expiry)
+		t.Fatalf("lossy expiry accepted, export at expiry: %v", exportErr)
+	}
+	if !errors.Is(err, denied) {
+		t.Fatal(err)
+	}
+	expiry = expiry.In(time.FixedZone("whole", 90*60))
+	roundTrip(t, msg)
+}

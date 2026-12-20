@@ -33,7 +33,7 @@ once), tools, memory. This is a host choice, not provider instruction precedence
 | Reasoning | Explicit unsupported; never converted to ordinary text |
 | Part and message annotations, scoped metadata | Exact preservation in registered host extension/state codec |
 | Provider bytes/scope/Required | Exact preservation in OpaqueState host payload |
-| Provider expiry | Timestamp instant and offset preserved by JSON; Go location names and monotonic clock readings are not persisted |
+| Provider expiry | Import and ValidatePrepared reject offsets with sub-minute precision (`ErrUnsupported`). JSON preserves the instant and whole-minute offset. Location names and monotonic readings are omitted. |
 | SourceRefs and native provenance/layer kind | Exact preservation in host records and codec; no inferred source authority |
 | Native JSON metadata/annotation values | Semantic JSON preservation, including large integers |
 | Core Actor/Origin/LLMCache/Provenance and unrecognized extensions | Unsupported in this profile |
@@ -143,3 +143,48 @@ parts. Empty inline media has the same wire value before and after restoration.
 A continuation belongs to its imported record. Its ID is `state:<record ID>`.
 Supply the exact set of mandatory IDs retained at import, without duplicates.
 An optional state cannot satisfy a mandatory entry.
+
+### Separate signed parts
+
+A signature attached to supported text can round-trip as StatePayload.
+An empty standalone ReasoningPart still occupies a position. The standard
+profile returns ErrUnsupported for reasoning, including empty parts. Never
+coerce it to text. Keep the full ordered prefix and the independent host
+checkpoint described in [opaque state](opaque-state.md#chat-host-checkpoint).
+A generation continuation token belongs to an unfinished operation and must
+stay outside history. Preserve scoped response annotations with StatePreserve
+and use only an adapter-confirmed final answer for display.
+
+**Decision for v0.14.0 — keep standalone reasoning outside the standard
+profile.** The [host experiment](../integration/chat/testdata/continuation)
+uses 176 lines of Go for a registered opaque codec and host checkpoint.
+It replays one assistant wire after an ordinary prefix. Two restorations
+preserved the exact StatePreserve execution bytes on each tested graph.
+
+| Local fixture | Original bytes | First restore | Second restore |
+| --- | ---: | ---: | ---: |
+| Text with signature | 793 | 793 | 793 |
+| Text then separate signature | 794 | 794 | 794 |
+| Signature between adjacent parts | 844 | 844 | 844 |
+| Separate signature first | 790 | 790 | 790 |
+| Synthetic nonempty reasoning with expiry | 810 | 810 | 810 |
+
+The prototype requires a separate trusted record of the carrier revision,
+owner, destination and mandatory IDs. Its prefix cannot include an earlier
+experimental carrier. TestSecondCarrierOutsideProfile records the failed
+second turn (ErrStateUnavailable). The public mapper still returns
+ErrUnsupported on direct reasoning import. These offline checks establish
+neither signature authenticity nor acceptance by a live model.
+
+For an incompatible codec, work once on a copy with the original registered
+decoder and trusted source bytes. Validate the original prefix, carrier
+revision, owner, destination and expiry. Reimport the original ordered
+parts under the new codec, persist and restore, then compare exact execution
+bytes, positions, source references and IDs before switching records.
+Stop if a part or its original position is unavailable. Retain the original
+for rollback. Do not install a runtime fallback.
+
+See [TestHostReceipt](../integration/chat/receipt_test.go) for the standard
+profile. The example uses a private dispatch snapshot and serializes writers.
+Use a durable receipt store in an application. Block writes and model calls
+while reconciling a failed or ambiguous commit.

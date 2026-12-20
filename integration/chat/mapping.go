@@ -110,9 +110,24 @@ func (m Mapper) Import(records []Record, now time.Time) ([]contexty.Message, []s
 	return messages, mandatory, nil
 }
 
+func validateExpiry(message prompty.ChatMessage) error {
+	// RFC 3339 represents offsets only in whole minutes.
+	for _, state := range message.ProviderState {
+		if expiry := state.Envelope.ExpiresAt; expiry != nil {
+			if _, offset := expiry.Zone(); offset%60 != 0 {
+				return ErrUnsupported
+			}
+		}
+	}
+	return nil
+}
+
 func (m Mapper) importRecord(record Record, prefix []contexty.Message, now time.Time) (contexty.Message, bool, error) {
 	role := contexty.Role(record.Message.Role)
 	if err := role.Validate(); err != nil {
+		return contexty.Message{}, false, err
+	}
+	if err := validateExpiry(record.Message); err != nil {
 		return contexty.Message{}, false, err
 	}
 	if err := prompty.ValidateContinuation([]prompty.ChatMessage{record.Message}, m.Destination, now); err != nil {

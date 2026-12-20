@@ -1,0 +1,110 @@
+package host
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	c "github.com/skosovsky/contexty"
+	ch "github.com/skosovsky/contexty/integration/chat"
+	p "github.com/skosovsky/prompty"
+	h "github.com/skosovsky/prompty/adapter/openai/migration/responsehistory"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestResponsePositions(t *testing.T) {
+	// Arrange. The SDK reads a local archive, with no network transport.
+	dst := p.ProfileIdentity{Provider: "openai.responses", Endpoint: "https://fixture.invalid/v1", Model: "fixture"}
+	profile := p.CapabilityProfile{Identity: dst, Provenance: "local", Capabilities: map[string]p.CapabilitySupport{p.CapabilityResponseRetrieve: p.CapabilitySupported, p.CapabilityProviderState: p.CapabilitySupported}}
+	handle := p.RemoteResponseHandle{Format: p.RemoteResponseWireFormat, Identity: dst, AccountBinding: "host", ProviderID: "resp_1", Status: p.RemoteResponseCompleted, Store: true}
+	doc, err := p.EncodeRemoteResponseHandle(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := []byte(`{"handle":` + string(doc) + `,"response":{"id":"resp_1","model":"fixture","status":"completed","output":[{"type":"message","role":"assistant","status":"completed","id":"m1","phase":"commentary","content":[{"type":"output_text","text":"pending","annotations":[]}]},{"type":"message","role":"assistant","status":"completed","id":"m2","phase":"final_answer","content":[{"type":"output_text","text":"done","annotations":[]}]}]}}`)
+	trusted := h.Binding{Account: "host", ID: "resp_1", Profile: profile, Digest: sha256.Sum256(archive)}
+	// Act.
+	data, err := h.Rebuild(t.Context(), archive, trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := p.DecodeResponseJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	display, err := result.CompletedText()
+	if err != nil || display != "done" {
+		t.Fatal("not a confirmed final")
+	}
+	original, err := result.AssistantMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := ch.NewMapper(dst)
+	now := time.Unix(100, 0)
+	messages, ids, err := m.Import([]ch.Record{{ID: "result", Message: original}}, now)
+	if err != nil || len(ids) != 1 {
+		t.Fatal("import", err)
+	}
+	codec := c.ConversationCodec{OpaqueProfile: m.Profile, Extensions: m.Codec.Extensions}
+	raw, err := codec.Encode(c.EmptyState().WithSegment(c.SegmentHistory, messages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := codec.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := state.Segment(c.SegmentHistory)
+	prepared, err := m.Prepare(restored, ids, ch.ByteBudget{Window: 32000}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Assert.
+	if err = m.ValidatePrepared(prepared, restored, now); err != nil {
+		t.Fatal(err)
+	}
+	out := prepared.Execution.Messages[0]
+	if !reflect.DeepEqual(out.MessageAnnotations, original.MessageAnnotations) {
+		t.Fatal("changed metadata")
+	}
+	found := false
+	for _, annotation := range out.MessageAnnotations {
+		if annotation.Kind != "openai.responses.output_order.v2" {
+			continue
+		}
+		var manifest struct {
+			Items []struct {
+				Source struct {
+					Phase string
+					ID    string
+				}
+			}
+		}
+		if !annotation.Required || annotation.Scope == nil || *annotation.Scope != dst || json.Unmarshal(annotation.Value, &manifest) != nil || len(manifest.Items) != 2 || manifest.Items[0].Source.Phase != "commentary" || manifest.Items[0].Source.ID != "m1" || manifest.Items[1].Source.Phase != "final_answer" || manifest.Items[1].Source.ID != "m2" {
+			t.Fatal("lost positions")
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("missing manifest")
+	}
+	wire, err := p.MarshalExecution(prepared.Execution, p.WirePolicy{State: p.StatePreserve})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := p.UnmarshalExecution(wire)
+	if err != nil || !reflect.DeepEqual(again.Messages[0].MessageAnnotations, original.MessageAnnotations) {
+		t.Fatal("wire", err)
+	}
+	prepared.Execution.Messages[0].MessageAnnotations = nil
+	if m.ValidatePrepared(prepared, restored, now) == nil {
+		t.Fatal("lost link")
+	}
+	malformed := bytes.Replace(archive, []byte("final_answer"), []byte("commentary"), 1)
+	trusted.Digest = sha256.Sum256(malformed)
+	if _, err = h.Rebuild(t.Context(), malformed, trusted); err == nil {
+		t.Fatal("unsupported phases")
+	}
+}

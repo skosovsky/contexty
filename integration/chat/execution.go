@@ -42,6 +42,11 @@ type Prepared struct {
 }
 
 func requestWire(execution *prompty.PromptExecution) ([]byte, error) {
+	for _, message := range execution.Messages {
+		if err := validateExpiry(message); err != nil {
+			return nil, err
+		}
+	}
 	wire, err := prompty.MarshalExecution(execution, prompty.WirePolicy{State: prompty.StatePreserve})
 	if err != nil {
 		return nil, err

@@ -64,3 +64,31 @@ metadata semantically. It checks native destination/expiry after persistence and
 immediately before execution. Mandatory state IDs are host-owned accepted-source
 evidence: persist that list separately and never reconstruct it from a truncated
 projection. Core's drop mode alone does not satisfy a mandatory continuation.
+
+## Chat host checkpoint
+
+Mapper.importState puts provider states and scoped message annotations in
+StatePayload (preserved wire plus a consistency digest). Its OpaqueBinding
+pins the destination and every preceding message ID and revision through
+the last preceding ID. The digest cannot authenticate a checkpoint.
+CommitTerminal imports the assistant in isolation and bindTerminalState
+rebuilds its prefix from system, prior history and the current turn, including
+on retry. It returns no mandatory IDs and cannot observe what the host sent.
+
+Keep a trusted record per organization, user and conversation. Before calling
+CommitTerminal compare the actual validated outbound prefix with precisely
+that store projection at the expected version. Import the complete accepted
+response under turn.ID + ":result" before any selection. Stage its mandatory
+IDs alongside prior requirements, the result ID and expected successor
+version. Confirm only after reading back the exact committed record and
+binding at that version. Block on pending, missing or conflicting receipts.
+Before sending again compare Prepared.Mandatory and the selected revisions
+against the independent confirmed record and call ValidatePrepared. Never
+recompute requirements from survivors. Keep approvals and effect deduplication
+outside conversation state.
+
+Pin the exact StatePreserve message bytes (or their digest) alongside
+semantic revisions. Recheck them on read-back and before dispatch.
+MessageContentRef intentionally normalizes JSON. A manually built tool
+call without original metadata may lose whitespace in its arguments during
+persistence. Reject that change even when the semantic revision matches.

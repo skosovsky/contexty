@@ -1,0 +1,176 @@
+package host
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	c "github.com/skosovsky/contexty"
+	ch "github.com/skosovsky/contexty/integration/chat"
+	p "github.com/skosovsky/prompty"
+	"slices"
+	"time"
+	"unicode/utf8"
+)
+
+var codecID = c.Descriptor{ID: "example/ordered-response", Revision: "experiment-1"}
+var denied = errors.New("inconsistent checkpoint")
+
+type payload struct{ Wire []byte }
+
+func (payload) ExtensionType() string         { return codecID.ID }
+func (v payload) CloneExtension() c.Extension { return payload{bytes.Clone(v.Wire)} }
+func registered(dst p.ProfileIdentity) ch.Mapper {
+	m := ch.NewMapper(dst)
+	m.Codec.Extensions.RegisterOpaquePayload(codecID.ID, codecID, func(raw []byte) (c.Extension, error) {
+		var v payload
+		err := json.Unmarshal(raw, &v)
+		return v, err
+	})
+	return m
+}
+
+type owner struct{ Org, User, Thread string }
+
+// The host persists this record independently of the conversation.
+type checkpoint struct {
+	Owner       owner
+	Destination p.ProfileIdentity
+	Revision    c.ContentRef
+	IDs         []string
+	Exact       [32]byte
+}
+
+func serialize(messages []p.ChatMessage) ([]byte, error) {
+	wire, err := p.MarshalExecution(p.NewExecution(messages), p.WirePolicy{State: p.StatePreserve})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(wire)
+}
+func validIdentity(id string, refs []c.SourceRef) bool {
+	if id == "" || !utf8.ValidString(id) {
+		return false
+	}
+	for _, ref := range refs {
+		if !utf8.ValidString(ref.ID) || !utf8.ValidString(ref.Kind) || !utf8.ValidString(ref.Namespace) || !utf8.ValidString(ref.URI) || !utf8.ValidString(ref.CheckpointID) {
+			return false
+		}
+	}
+	return true
+}
+func supported(msg p.ChatMessage) bool {
+	if msg.Role != p.RoleAssistant || len(msg.ProviderState) == 0 {
+		return false
+	}
+	// RFC 3339 represents offsets only in whole minutes.
+	for _, state := range msg.ProviderState {
+		if expiry := state.Envelope.ExpiresAt; expiry != nil {
+			if _, offset := expiry.Zone(); offset%60 != 0 {
+				return false
+			}
+		}
+	}
+	for _, part := range msg.Content {
+		switch v := part.(type) {
+		case p.TextPart:
+			if !utf8.ValidString(v.Text) {
+				return false
+			}
+		case p.ReasoningPart:
+			if !utf8.ValidString(v.Text) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+func capture(m ch.Mapper, key owner, prefix []c.Message, record ch.Record, now time.Time) (c.Message, checkpoint, error) {
+	if len(prefix) == 0 || !validIdentity(record.ID, record.SourceRefs) || !supported(record.Message) {
+		return c.Message{}, checkpoint{}, denied
+	}
+	prior, err := m.Export(prefix, nil, now)
+	if err != nil {
+		return c.Message{}, checkpoint{}, err
+	}
+	if err := p.ValidateContinuation([]p.ChatMessage{record.Message}, m.Destination, now); err != nil {
+		return c.Message{}, checkpoint{}, err
+	}
+	wire, err := serialize([]p.ChatMessage{record.Message})
+	if err != nil {
+		return c.Message{}, checkpoint{}, err
+	}
+	binding := c.OpaqueBinding{Profile: m.Profile, Boundary: prefix[len(prefix)-1].ID}
+	for _, msg := range prefix {
+		ref, err := c.MessageContentRef(msg, m.Codec)
+		if err != nil {
+			return c.Message{}, checkpoint{}, err
+		}
+		binding.Prefix = append(binding.Prefix, ref)
+	}
+	state := c.OpaqueState{ID: "ordered:" + record.ID, Codec: codecID, Binding: binding, Placement: c.OpaquePlacement{AfterPart: -1}, Payload: payload{wire}}
+	carrier := c.Message{ID: record.ID, Role: c.RoleAssistant, SourceRefs: slices.Clone(record.SourceRefs), Extensions: []c.Extension{state}}
+	if err = c.ValidateOpaqueState(append(slices.Clone(prefix), carrier), m.Codec, m.Profile); err != nil {
+		return c.Message{}, checkpoint{}, err
+	}
+	ref, err := c.MessageContentRef(carrier, m.Codec)
+	if err != nil {
+		return c.Message{}, checkpoint{}, err
+	}
+	original, err := ordered(prior, record.Message, m.Destination, now)
+	if err != nil {
+		return c.Message{}, checkpoint{}, err
+	}
+	return carrier, checkpoint{key, m.Destination, ref, []string{state.ID}, sha256.Sum256(original)}, nil
+}
+func (r checkpoint) export(m ch.Mapper, key owner, messages []c.Message, ids []string, now time.Time) ([]byte, error) {
+	if len(messages) < 2 || r.Owner != key || r.Destination != m.Destination || !slices.Equal(ids, r.IDs) || len(ids) != 1 {
+		return nil, denied
+	}
+	if err := c.ValidateOpaqueState(messages, m.Codec, m.Profile); err != nil {
+		return nil, err
+	}
+	carrier := messages[len(messages)-1]
+	ref, err := c.MessageContentRef(carrier, m.Codec)
+	if err != nil || ref != r.Revision || !validIdentity(carrier.ID, carrier.SourceRefs) || len(carrier.Extensions) != 1 {
+		return nil, denied
+	}
+	state, ok := carrier.Extensions[0].(c.OpaqueState)
+	if !ok || state.ID != ids[0] || state.Codec != codecID || len(state.Binding.Prefix) != len(messages)-1 {
+		return nil, denied
+	}
+	v, ok := state.Payload.(payload)
+	if !ok {
+		return nil, denied
+	}
+	var wire p.PromptExecutionWire
+	if err = json.Unmarshal(v.Wire, &wire); err != nil {
+		return nil, err
+	}
+	execution, err := p.UnmarshalExecution(wire)
+	if err != nil || len(execution.Messages) != 1 || !supported(execution.Messages[0]) {
+		return nil, denied
+	}
+	prior, err := m.Export(messages[:len(messages)-1], nil, now)
+	if err != nil {
+		return nil, err
+	}
+	out, err := ordered(prior, execution.Messages[0], m.Destination, now)
+	if err != nil || sha256.Sum256(out) != r.Exact {
+		return nil, denied
+	}
+	return out, nil
+}
+func ordered(prior []ch.Record, answer p.ChatMessage, dst p.ProfileIdentity, now time.Time) ([]byte, error) {
+	native := make([]p.ChatMessage, 0, len(prior)+1)
+	for _, record := range prior {
+		native = append(native, record.Message)
+	}
+	native = append(native, answer)
+	if err := p.ValidateContinuation(native, dst, now); err != nil {
+		return nil, err
+	}
+	return serialize(native)
+}
