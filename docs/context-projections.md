@@ -73,7 +73,7 @@ owned shared preparation for local diagnostics. Final projections own their
 messages/snapshot, participating artifact IDs/revisions and local artifact
 estimates/exclusions. Main exclusion does not change visibility or persistence
 for another output. Any required output error returns a zero `CompileResult`;
-partial-success execution requires separate host calls.
+only an explicit budget omission permits an absent target on success.
 
 Diagnostic projections can contain source/prepared input. External handoff uses
 `ExportProjection(projection, selection, codec)` and the resulting allowlisted
@@ -109,3 +109,69 @@ needing three tokens with two available reports that measurement without
 compiling the main request again. The target name belongs in application
 logic only. Log the fixed error string instead. The native chat ByteBudget
 checks serialized bytes separately.
+
+## Optional targets
+
+| OnBudgetOverflow | Target | Outcome |
+| --- | --- | --- |
+| zero (strict) | valid composition or View | projection on success, atomic error on failure |
+| Omit | composition with its own valid budget | projection on success |
+| Omit | own measured BudgetStrict or BudgetFinal above the resolved token limit | TargetOmissions[name] only, continue with the next target |
+| Omit | View or missing budget | invalid request |
+| any other value | any | invalid request |
+| any | cancellation, policy or integrity failure, callback error, any other refusal | atomic error and zero result |
+
+Only direct decisions of this attempt qualify. Strict admission checks the
+unshortened candidate with the output and opaque state policies before omission.
+Final admission checks the formatted, policy-approved candidate. Selection,
+required input, summary, truncation and recomposition failures remain fatal.
+For strict optional admission with both protected and optional messages,
+the full measurement supplies Required and Limit. The protected subset is
+checked separately even for a nonadditive estimator. If that subset overflows,
+compilation fails. Ordinary strict errors still describe the failed block.
+Main always remains strict. A target named main is still a target.
+
+Read either CompileResult.Projections[name] or CompileResult.TargetOmissions[name].
+The latter carries Stage, Limit and Required in tokens. Manifest revision 2 binds
+the policy in each output configuration and retains the target budget even on
+omission. EstimatedTokens is zero and there is no final report for a missing
+output. Replay returns the same reasons from the accepted record. No target
+body, lineage, selection decision or compaction from that branch is published.
+Content denied on any branch stays denied wherever shared. SavedCompileRecord.Omitted
+only concerns storage permissions. Callbacks can run on discarded branches.
+The host owns their side effects and must defer external delivery until success.
+
+### Classifier window experiment
+
+Run `go test -v -run TestWindow ./examples/context_projections`. The host
+keeps the newest plain user lines, trimming an oversized newest message.
+The 1500 rune window counts the role label and trailing newline. Both paths
+use the same synthetic permissions, custom formatter and ten-message budget.
+
+| Newest body in runes | Formatter inputs separate / shared | Result runes separate / shared |
+| --- | --- | --- |
+| 20 | 2 / 2 | 51 / 51 |
+| 1490 | 1 / 2 | 1500 / 1521 |
+| 1600 | 1 / 2 | 1500 / 1631 |
+
+Only the short case has identical inputs and bytes. Both paths call the
+formatter once and reject denied classifier access. Separate compilation
+runs preparation and main authorization twice, shared once. Each checks
+classifier permission once. The example needs 11 lines for separate calls
+and 15 for windowing versus 5 for the shared call (gofmt function spans,
+common target and instrumentation excluded). Keep the separate path for
+this application. This test models a subset of Kosmify formatting and
+measures no production failure rate.
+
+### Calls inside callbacks
+
+Passing a callback context to another compile preserves cancellation and host
+context values. The child gets its own recording descriptors and resolve
+variables. Supply its options explicitly. Standalone view, transform, strategy
+and budget calls cannot contribute evidence to the surrounding target.
+An observer attached to a nested budget receives that budget's events.
+
+When a host eviction strategy delegates to another strategy, the pipeline
+records removals from the returned block once. Removing the entire block
+counts as eviction. Removing part of it counts as truncation. A retained
+message ID still identifies the same member after a content edit.

@@ -526,21 +526,22 @@ func selectionMessages(candidates []ContextCandidate, admitted map[ContentRef]bo
 
 // OutputConfiguration pins composition and policy identity without executable callbacks.
 type OutputConfiguration struct {
-	Kind               ManifestOutputKind `json:"kind"`
-	Name               string             `json:"name"`
-	Segments           []SegmentName      `json:"segments"`
-	ArtifactRefs       []ContentRef       `json:"artifact_refs"`
-	IncludeArtifacts   bool               `json:"include_artifacts"`
-	IncludeCurrentTurn bool               `json:"include_current_turn"`
-	View               string             `json:"view"`
-	Selection          *Descriptor        `json:"selection,omitempty"`
-	Required           []ContentRef       `json:"required"`
+	OnBudgetOverflow   BudgetOverflowPolicy `json:"on_budget_overflow"`
+	Kind               ManifestOutputKind   `json:"kind"`
+	Name               string               `json:"name"`
+	Segments           []SegmentName        `json:"segments"`
+	ArtifactRefs       []ContentRef         `json:"artifact_refs"`
+	IncludeArtifacts   bool                 `json:"include_artifacts"`
+	IncludeCurrentTurn bool                 `json:"include_current_turn"`
+	View               string               `json:"view"`
+	Selection          *Descriptor          `json:"selection,omitempty"`
+	Required           []ContentRef         `json:"required"`
 }
 
 type outputConfigurationKey struct{}
 
 func (e *Engine) outputConfigurations(request CompileRequest) []OutputConfiguration {
-	main := OutputConfiguration{
+	main := OutputConfiguration{OnBudgetOverflow: "",
 		Kind:               ManifestMainOutput,
 		Name:               string(ManifestMainOutput),
 		Segments:           snapshotSegmentOrder(),
@@ -558,7 +559,7 @@ func (e *Engine) outputConfigurations(request CompileRequest) []OutputConfigurat
 	}
 	out := []OutputConfiguration{main}
 	for _, target := range request.Targets {
-		config := OutputConfiguration{
+		config := OutputConfiguration{OnBudgetOverflow: target.OnBudgetOverflow,
 			Kind:               ManifestTargetOutput,
 			Name:               target.Name,
 			Segments:           slices.Clone(target.Segments),

@@ -10,7 +10,8 @@ import (
 
 // CompileTarget requests an additional named projection from the same compile pass.
 type CompileTarget struct {
-	Name string
+	OnBudgetOverflow BudgetOverflowPolicy
+	Name             string
 	// View requests a built-in rendered view and is mutually exclusive with
 	// Segments, ArtifactRefs, IncludeCurrentTurn, Selection, Budget, and Formatter.
 	View               string
@@ -120,6 +121,14 @@ func validateCompileTargets(targets []CompileTarget) error {
 }
 
 func validateCompileTarget(target CompileTarget) error {
+	if target.OnBudgetOverflow != "" {
+		if target.OnBudgetOverflow != Omit || target.Budget == nil || target.View != "" {
+			return ErrConflictingCompileTargetFields
+		}
+		if _, err := target.Budget.cfg.Budget.Resolve(); err != nil {
+			return err
+		}
+	}
 	if target.View != "" {
 		if _, ok := builtinViewFormatter(target.View); !ok {
 			return ErrUnknownCompileTargetView
@@ -161,24 +170,37 @@ func (e *Engine) compileTargets(
 	source CompileRequest,
 	transforms map[string]TransformChain,
 	artifacts []ContextArtifact,
-) (map[string]CompileProjection, error) {
-	if len(targets) == 0 {
-		return map[string]CompileProjection{}, nil
-	}
+) (map[string]CompileProjection, map[string]TargetOmission, error) {
 	out := make(map[string]CompileProjection, len(targets))
+	var omissions map[string]TargetOmission
 	for _, target := range targets {
-		attempt := beginBudget(ctx, strings.TrimSpace(target.Name))
+		attempt := targetEvidence(beginBudget(ctx, target.Name), target)
 		proj, err := e.compileTarget(attempt, snap, target, source, transforms, artifacts)
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, nil, canceled
+		}
+		if target.OnBudgetOverflow == Omit {
+			finishTargetEvidence(ctx, attempt, err == nil)
+		}
 		if err != nil {
-			if failure := ownFailure(attempt, err); failure != nil {
-				return nil, failure
+			failure := ownFailure(attempt, err)
+			reason, omit := target.omission(failure)
+			if !omit {
+				if failure != nil {
+					return nil, nil, failure
+				}
+				return nil, nil, compileRefusalError{cause: err}
 			}
-			return nil, compileRefusalError{cause: err}
+			if omissions == nil {
+				omissions = make(map[string]TargetOmission)
+			}
+			omissions[target.Name] = reason
+			continue
 		}
 		proj.Source = source.Freeze()
 		out[proj.Name] = proj
 	}
-	return out, nil
+	return out, omissions, nil
 }
 
 func (e *Engine) compileTarget(
@@ -228,7 +250,7 @@ func (e *Engine) compileTarget(
 	if err != nil {
 		return CompileProjection{}, err
 	}
-	scoped, err = e.applyTargetStages(ctx, source, target, scoped, pending, localOptions)
+	scoped, err = e.applyTargetStages(ctx, source, target, scoped, pending, localOptions, selection)
 	if err != nil {
 		return CompileProjection{}, err
 	}
@@ -289,8 +311,16 @@ func (e *Engine) applyTargetStages(
 	target CompileTarget,
 	scoped ConversationSnapshot,
 	pending []Message,
-	options compileOptions,
+	options compileOptions, selection *SelectionDecision,
 ) (ConversationSnapshot, error) {
+	if target.OnBudgetOverflow == Omit {
+		owner, _ := ctx.Value(budgetAttemptKey{}).(*budgetAttempt)
+		ctx = context.WithValue(
+			ctx,
+			optionalAttemptKey{},
+			optionalAdmission{owner: owner, selection: selection, policy: target.Selection},
+		)
+	}
 	localEngine := *e
 	localEngine.budget = target.Budget
 	return localEngine.applyTransformsAndBudget(ctx, source, scoped, pending, transformRecorderFrom(ctx), options)

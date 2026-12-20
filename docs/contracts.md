@@ -77,8 +77,9 @@ changed truncation intent even when no eviction happened. Descriptors identify
 behavior; they do not serialize host strategy objects or infer function identity.
 
 Both the main payload and each budgeted named target are estimated after their
-last content-changing operation. Compilation fails with `ErrBudgetExceeded` if
-that final representation exceeds its own limit. The final check never runs a
+last content-changing operation. Main and strict targets fail compilation with
+`ErrBudgetExceeded` on final overflow. A target with its own budget and
+`OnBudgetOverflow: Omit` can instead return a measured TargetOmission. The final check never runs a
 formatter or summarizer again and never silently removes protected input.
 Estimator failure wraps `ErrTokenCountFailed`. Negative estimates cannot be used
 to bypass the limit.
@@ -462,8 +463,12 @@ compile; `TransformResults` records the exact current non-source results needed
 for replay. Removing or adding an unsupported result fails manifest validation.
 Merely building a descriptor-only manifest does not store replay content or
 imply acceptance. Included/excluded coverage and explicit reservations are now
-recorded. Main and each named target pin their component descriptors and final
-budget evidence; configuration is validated before executable callbacks.
+recorded. Manifest revision 2 pins configuration and component descriptors for all
+requested targets. Successful budgeted outputs include final evidence.
+An omitted target retains its budget and estimator profile with zero
+EstimatedTokens, no final report or decision and no output references.
+TargetOmissions records the measured refusal. Validation checks configuration
+before executable callbacks.
 
 ## Saved results and exact replay
 
@@ -815,7 +820,7 @@ Main and targets branch from one owned prepared candidate set before lossy
 admission. Composition, policy identity, exact required refs, selected/excluded
 units, artifact revisions and estimate profiles are recorded per output.
 Accepted replay restores these outcomes without executing policies or resolvers.
-Compile is atomic across outputs. See [context projections](context-projections.md)
+Compile is atomic across required outputs. Each optional target has exactly one outcome, a complete projection or an explicit budget omission. See [context projections](context-projections.md)
 for composition, admission, final coverage and persistence boundaries.
 
 ## Explicit materialization and final output policy

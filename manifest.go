@@ -121,10 +121,10 @@ func (e *Engine) validateOutputPolicies(request CompileRequest) error {
 	if err := e.validateCompactionConfiguration(request.Targets); err != nil {
 		return err
 	}
-	if err := e.validateInputBudgets(request.Targets); err != nil {
+	if err := validateCompileTargets(request.Targets); err != nil {
 		return err
 	}
-	return nil
+	return e.validateInputBudgets(request.Targets)
 }
 
 // ManifestSegment preserves input order and segment membership, including the
@@ -197,6 +197,8 @@ type ManifestOutput struct {
 // CompileManifest is local reproducibility metadata, not an isolated export.
 // It intentionally contains no raw content, callbacks, codecs or backend handles.
 type CompileManifest struct {
+	Revision             int                               `json:"revision"`
+	TargetOmissions      map[string]TargetOmission         `json:"target_omissions"`
 	Materializations     []ArtifactMaterializationDecision `json:"materializations"`
 	PreparedInputs       []ManifestSegment                 `json:"prepared_inputs"`
 	Resources            []ResourceResolution              `json:"resources"`
@@ -241,7 +243,7 @@ func (e *Engine) buildCompileManifest(ctx context.Context, result CompileResult)
 	if err != nil {
 		return CompileManifest{}, err
 	}
-	budgets, err := e.manifestBudgets(ctx, result.Source.Targets)
+	budgets, err := e.manifestBudgets(ctx, result.Source.Targets, result.TargetOmissions)
 	if err != nil {
 		return CompileManifest{}, err
 	}
@@ -275,7 +277,7 @@ func (e *Engine) buildCompileManifest(ctx context.Context, result CompileResult)
 	if err != nil {
 		return CompileManifest{}, err
 	}
-	manifest := CompileManifest{
+	manifest := CompileManifest{Revision: ManifestRevision, TargetOmissions: maps.Clone(result.TargetOmissions),
 		Materializations:     materializationDecisions(ctx),
 		PreparedInputs:       preparedInputs,
 		Resources:            nil,
@@ -537,10 +539,14 @@ func renderedTextRef(name, text string) (ContentRef, error) {
 		return ContentRef{}, err
 	}
 	digest, err := canonicalJSONDigest(wire)
-	return ContentRef{ID: "target/" + name + "/text", Digest: digest, Occurrence: ""}, err
+	return ContentRef{ID: targetTextID(name), Digest: digest, Occurrence: ""}, err
 }
 
-func (e *Engine) manifestBudgets(ctx context.Context, targets []CompileTarget) ([]ManifestBudget, error) {
+func (e *Engine) manifestBudgets(
+	ctx context.Context,
+	targets []CompileTarget,
+	omitted map[string]TargetOmission,
+) ([]ManifestBudget, error) {
 	var budgets []ManifestBudget
 	if e.budget != nil {
 		budget, err := e.budget.manifestBudget(ManifestMainOutput, string(ManifestMainOutput))
@@ -559,16 +565,16 @@ func (e *Engine) manifestBudgets(ctx context.Context, targets []CompileTarget) (
 		}
 	}
 	slices.SortFunc(budgets, func(a, b ManifestBudget) int {
-		if a.Target < b.Target {
-			return -1
+		if a.Target == b.Target {
+			return strings.Compare(string(a.Kind), string(b.Kind))
 		}
-		if a.Target > b.Target {
-			return 1
-		}
-		return 0
+		return strings.Compare(a.Target, b.Target)
 	})
 	counts, _ := ctx.Value(finalBudgetEvidenceKey{}).(map[manifestChannelKey]int)
 	for i, budget := range budgets {
+		if _, skip := omitted[budget.Target]; skip && budget.Kind == ManifestTargetOutput {
+			continue
+		}
 		count, found := counts[manifestChannelKey{kind: budget.Kind, name: budget.Target}]
 		if !found {
 			return nil, ErrInvalidManifest
@@ -677,7 +683,13 @@ func DecodeManifest(wire []byte) (CompileManifest, error) {
 	return manifest, nil
 }
 
+// ManifestRevision identifies the wire format with explicit target outcomes.
+const ManifestRevision = 2
+
 func (m CompileManifest) Validate() error {
+	if m.Revision != ManifestRevision {
+		return ErrInvalidManifest
+	}
 	if err := m.validateConfiguration(); err != nil {
 		return err
 	}
@@ -696,7 +708,7 @@ func (m CompileManifest) Validate() error {
 	if err := m.validateInputsAndOutputs(); err != nil {
 		return err
 	}
-	if err := validateManifestBudgets(m.Budgets, m.Outputs); err != nil {
+	if err := m.validateManifestBudgets(); err != nil {
 		return err
 	}
 	if err := validateManifestRefs(m.ResolvedDependencies); err != nil {
@@ -740,7 +752,7 @@ func (m CompileManifest) validateInputsAndOutputs() error {
 	if err := validateManifestSegments(m.PreparedInputs); err != nil {
 		return err
 	}
-	if err := validateManifestOutputs(m.Outputs, m.Profile.Targets); err != nil {
+	if err := m.validateManifestOutputs(); err != nil {
 		return err
 	}
 	return nil
@@ -771,9 +783,9 @@ func validateManifestOptionalRefs(manifest CompileManifest) error {
 	return validateEstimateRefs(manifest.PreviousRecord)
 }
 
-func validateManifestBudgets(budgets []ManifestBudget, outputs []ManifestOutput) error {
+func (m CompileManifest) validateManifestBudgets() error {
 	seen := make(map[manifestChannelKey]struct{})
-	for _, budget := range budgets {
+	for _, budget := range m.Budgets {
 		if err := budget.validateComponents(); err != nil {
 			return err
 		}
@@ -785,7 +797,7 @@ func validateManifestBudgets(budgets []ManifestBudget, outputs []ManifestOutput)
 			return ErrInvalidBudgetRequest
 		}
 		if budget.TokenLimit < 0 || budget.EstimatedTokens < 0 ||
-			!manifestHasOutput(outputs, budget.Kind, budget.Target) {
+			!m.validBudgetOutcome(budget) {
 			return ErrInvalidManifest
 		}
 		key := manifestChannelKey{kind: budget.Kind, name: budget.Target}
@@ -924,7 +936,8 @@ func validateManifestSegmentRefs(refs []ContentRef) error {
 	return nil
 }
 
-func validateManifestOutputs(outputs []ManifestOutput, targets map[string]Descriptor) error {
+func (m CompileManifest) validateManifestOutputs() error {
+	outputs, targets := m.Outputs, m.Profile.Targets
 	type outputKey struct {
 		kind ManifestOutputKind
 		name string
@@ -939,6 +952,9 @@ func validateManifestOutputs(outputs []ManifestOutput, targets map[string]Descri
 			return ErrInvalidManifest
 		}
 		seen[key] = struct{}{}
+		if !m.outputShape(output) {
+			return ErrInvalidManifest
+		}
 		if err := validateManifestOutput(output, targets); err != nil {
 			return err
 		}
@@ -946,12 +962,7 @@ func validateManifestOutputs(outputs []ManifestOutput, targets map[string]Descri
 	if _, main := seen[outputKey{kind: ManifestMainOutput, name: string(ManifestMainOutput)}]; !main {
 		return ErrInvalidManifest
 	}
-	for target := range targets {
-		if _, present := seen[outputKey{kind: ManifestTargetOutput, name: target}]; !present {
-			return ErrInvalidManifest
-		}
-	}
-	return nil
+	return m.validateTargetOutcomes()
 }
 
 func validateManifestOutput(output ManifestOutput, targets map[string]Descriptor) error {

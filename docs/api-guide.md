@@ -88,6 +88,10 @@ _ = classifier.Text
 
 `CompileProjection` owns final `Messages`, `Snapshot`, participating `Artifacts`/`ArtifactIDs`, transforms, selection and estimate evidence. `InputSnapshot` is shared prepared input; `Source` is normalized input before preparation. These are local diagnostics, not consumer transport. Use `ExportProjection(projection, selection, codec)` for an allowlisted envelope.
 
+For an optional target with its own budget, set `OnBudgetOverflow: contexty.Omit`.
+Inspect `result.TargetOmissions[name]` before consuming the projection.
+See [admission and replay](context-projections.md#optional-targets) for the two qualifying stages.
+
 A target `View` renders prepared stored segments and is mutually exclusive with composition, selection, budget and formatter settings. It has no budget guarantee and does not append the active current turn. For independent budgeted messages, use explicit composition instead.
 
 `WithSelectionPolicy` configures main selection; `CompileTarget.Selection` configures a target. A host policy selects exact `ContextCandidate.Ref` values with integer priorities. Core admits required units first, then higher priority, breaking ties by preparation ordinal and preserving conversation order. Complete tool rounds remain atomic. `SelectionDecision` describes admission; later transforms and budgeting may change final coverage. Main and targets may use different estimators/profiles, without sharing estimates.

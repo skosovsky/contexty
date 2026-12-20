@@ -46,3 +46,35 @@ func (s *compileSession) bind() context.Context {
 	s.Context = context.WithValue(s.Context, compileSessionKey{}, s)
 	return s.Context
 }
+
+// A callback may use its context for a new public compile or standalone budget.
+// Keep cancellation and host values, but never write into the caller's evidence.
+func isolateInvocation(ctx context.Context) context.Context {
+	if _, nested := ctx.Value(budgetAttemptKey{}).(*budgetAttempt); nested {
+		ctx = context.WithValue(ctx, observeContextKey{}, budgetObserve{observer: nil, blockID: ""})
+	}
+	if compileSessionFrom(ctx) == nil {
+		return ctx
+	}
+	ctx = context.WithValue(ctx, finalBudgetEvidenceKey{}, map[manifestChannelKey]int(nil))
+	ctx = context.WithValue(ctx, compileSessionKey{}, (*compileSession)(nil))
+	ctx = context.WithValue(ctx, compileTraceKey{}, (*compileTrace)(nil))
+	ctx = context.WithValue(ctx, contentCaptureKey{}, (*contentCapture)(nil))
+	return ctx
+}
+
+// Nested compilations own their options and recording profile even when the
+// parent supplies the context through an intermediate helper.
+func compileInvocation(ctx context.Context) context.Context {
+	if _, nested := ctx.Value(budgetAttemptKey{}).(*budgetAttempt); !nested {
+		return ctx
+	}
+	ctx = isolateInvocation(ctx)
+	ctx = context.WithValue(ctx, compileResolveVarsKey{}, map[string]string(nil))
+	ctx = context.WithValue(ctx, recordingComponentsKey{}, []RecordingComponent(nil))
+	return context.WithValue(
+		ctx,
+		recordingStageComponentKey{},
+		recordingStageComponent{stage: "", descriptor: Descriptor{ID: "", Revision: ""}},
+	)
+}

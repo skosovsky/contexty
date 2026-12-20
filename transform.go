@@ -16,6 +16,14 @@ func TransformPipeline(
 	snap ConversationSnapshot,
 	hooks ...TransformHook,
 ) (ConversationSnapshot, error) {
+	return transformPipeline(isolateInvocation(ctx), snap, hooks...)
+}
+
+func transformPipeline(
+	ctx context.Context,
+	snap ConversationSnapshot,
+	hooks ...TransformHook,
+) (ConversationSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return ConversationSnapshot{}, err
 	}

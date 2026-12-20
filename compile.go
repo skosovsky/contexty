@@ -143,6 +143,7 @@ func (e *Engine) Compile(ctx context.Context, req CompileRequest) (CompileResult
 	if err := e.validateCompileConfiguration(req); err != nil {
 		return CompileResult{}, err
 	}
+	ctx = compileInvocation(ctx)
 	merged, err := e.mergeWithStateStore(ctx, req)
 	if err != nil {
 		return CompileResult{}, err
@@ -155,7 +156,7 @@ func (e *Engine) CompileSnapshot(ctx context.Context, req CompileRequest) (Compi
 	if err := ctx.Err(); err != nil {
 		return CompileResult{}, fmt.Errorf("contexty: compile snapshot: %w", err)
 	}
-	return e.compileRequest(ctx, req, time.Now())
+	return e.compileRequest(compileInvocation(ctx), req, time.Now())
 }
 
 func (e *Engine) mergeWithStateStore(ctx context.Context, req CompileRequest) (CompileRequest, error) {
@@ -224,7 +225,7 @@ func (e *Engine) compileRequest(ctx context.Context, req CompileRequest, start t
 		}
 		return CompileResult{}, compileRefusalError{cause: err}
 	}
-	projections, err := e.compileTargets(
+	projections, omissions, err := e.compileTargets(
 		compiled.PreparedContext,
 		compiled.PreparedSnapshot,
 		req.Targets,
@@ -253,6 +254,7 @@ func (e *Engine) compileRequest(ctx context.Context, req CompileRequest, start t
 			Snapshot: writebackSnapshot,
 			Messages: identityWritebacks,
 		}.clone(),
+		TargetOmissions:   omissions,
 		Projections:       cloneCompileProjections(projections),
 		Lineage:           traceGraph(compiled.Context),
 		Manifest:          nil,
@@ -333,18 +335,23 @@ type compilePipelineResult struct {
 }
 
 func (e *Engine) startCompileEvidence(ctx context.Context, req CompileRequest) context.Context {
-	ctx = initializeOpaqueEvidenceContext(ctx)
 	ctx = startResourceCompile(ctx, req)
+	ctx = withOutputEvidence(ctx)
+	if e.recording != nil {
+		ctx = context.WithValue(ctx, recordingComponentsKey{}, cloneRecordingComponents(e.recording.Components))
+	}
+	return ctx
+}
+
+func withOutputEvidence(ctx context.Context) context.Context {
+	ctx = initializeOpaqueEvidenceContext(ctx)
 	ctx = context.WithValue(ctx, outputPolicyDecisionsKey{}, make(map[manifestChannelKey]OutputPolicyDecision))
 	ctx = context.WithValue(ctx, budgetDecisionsKey{}, make(map[manifestChannelKey]BudgetDecision))
 	ctx = context.WithValue(ctx, finalEstimateReportsKey{}, make(map[manifestChannelKey]EstimateReport))
 	ctx = context.WithValue(ctx, artifactExclusionsKey{}, make(map[ContentRef]string))
 	ctx = context.WithValue(ctx, artifactEstimatesKey{}, make(map[ContentRef]ArtifactBudgetEstimate))
 	ctx = context.WithValue(ctx, compactionCaptureKey{}, &compactionCaptureState{records: nil, channels: nil})
-	if e.recording != nil {
-		ctx = context.WithValue(ctx, finalBudgetEvidenceKey{}, make(map[manifestChannelKey]int))
-		ctx = context.WithValue(ctx, recordingComponentsKey{}, cloneRecordingComponents(e.recording.Components))
-	}
+	ctx = context.WithValue(ctx, finalBudgetEvidenceKey{}, make(map[manifestChannelKey]int))
 	return ctx
 }
 
@@ -671,8 +678,10 @@ func (e *Engine) applyBudgetHistory(
 	ctx = withBudgetObservation(ctx, e.resolveBudgetObserver(), string(SegmentHistory))
 	budgetResult, err := pipe.applyLimit(ctx, all, totalLimit)
 	if err != nil {
-		return ConversationSnapshot{}, classifyCompileBudgetError(ctx, pipe.estimator, pending, totalLimit, err)
+		err = classifyCompileBudgetError(ctx, pipe.estimator, pending, totalLimit, err)
+		return ConversationSnapshot{}, e.checkStrictRefusal(ctx, payload, err)
 	}
+	recordBudgetDecision(ctx, budgetResult.Decision)
 	var retainedHistory []Message
 	for _, message := range budgetResult.Messages {
 		if !fixedIDs[message.ID] {
@@ -798,7 +807,7 @@ func (e *Engine) applyCompileHooks(ctx context.Context, snap ConversationSnapsho
 	if len(e.hooks) == 0 {
 		return snap, nil
 	}
-	return TransformPipeline(ctx, snap, e.hooks...)
+	return transformPipeline(ctx, snap, e.hooks...)
 }
 
 func (e *Engine) applyDeferredBlocks(ctx context.Context, snap ConversationSnapshot) (ConversationSnapshot, error) {

@@ -539,3 +539,20 @@ if errors.As(err, &failure) && failure != nil && failure.LimitKnown && failure.R
 Stage and channel refer to the failing measurement. A combined protected
 set may exceed the budget even when individual protections fit. Handle
 ErrBudgetExceeded in addition to the individual protection sentinels.
+
+## Target admission and manifest revision 2
+
+Keep the zero value of CompileTarget.OnBudgetOverflow for atomic requests.
+To make a classifier optional, set its own Budget and OnBudgetOverflow to
+contexty.Omit. Handle result.TargetOmissions[name] before using a projection.
+Only measured strict and final overflows qualify under the
+[admission rules](context-projections.md#optional-targets). Recompile clients
+that use positional literals with named fields.
+
+DecodeManifest and DecodeSavedRecord require revision 2 even without targets.
+Keep old bytes separate for offline migration. Rebuilding from authorized
+inputs creates a new compilation with a new decision. Never patch the digest
+or relabel old records. Iterate manifest.Outputs for actual outputs and
+CompileConfiguration.Outputs for intent. Check the channel kind as well as
+the name. Pin ReplayExpectationFor to trusted intent including the policy,
+revision and TargetOmissions. A self-digest alone cannot authenticate a record.

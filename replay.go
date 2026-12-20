@@ -11,6 +11,8 @@ import (
 // ReplayExpectation is caller-owned current intent, not execution config.
 // Copy a saved manifest only when its identities are still the desired ones.
 type ReplayExpectation struct {
+	TargetOmissions      map[string]TargetOmission
+	Revision             int
 	ManifestDigest       string
 	SourceRevision       int64
 	Encoding             Descriptor
@@ -32,13 +34,15 @@ func ReplayExpectationFor(manifest CompileManifest) (ReplayExpectation, error) {
 		inputs[i] = ManifestSegment{Name: segment.Name, Messages: slices.Clone(segment.Messages)}
 	}
 	return ReplayExpectation{
-		ManifestDigest: manifest.Digest,
-		SourceRevision: manifest.SourceRevision,
-		Encoding:       manifest.Encoding,
-		Profile:        manifest.Profile.clone(),
-		Stages:         maps.Clone(manifest.Stages),
-		Inputs:         inputs,
-		Budgets:        cloneManifestBudgets(manifest.Budgets),
+		Revision:        manifest.Revision,
+		TargetOmissions: maps.Clone(manifest.TargetOmissions),
+		ManifestDigest:  manifest.Digest,
+		SourceRevision:  manifest.SourceRevision,
+		Encoding:        manifest.Encoding,
+		Profile:         manifest.Profile.clone(),
+		Stages:          maps.Clone(manifest.Stages),
+		Inputs:          inputs,
+		Budgets:         cloneManifestBudgets(manifest.Budgets),
 		ArtifactBudgets: slices.Clone(
 			manifest.ArtifactBudgets,
 		),
@@ -63,10 +67,11 @@ type ReplayedOutput struct {
 }
 
 type ReplayResult struct {
-	Manifest      CompileManifest
-	Outputs       []ReplayedOutput
-	Artifacts     []ContextArtifact
-	WireArtifacts []json.RawMessage
+	TargetOmissions map[string]TargetOmission
+	Manifest        CompileManifest
+	Outputs         []ReplayedOutput
+	Artifacts       []ContextArtifact
+	WireArtifacts   []json.RawMessage
 }
 
 // Replay never executes compilation or fetches content. Missing/deleted records
@@ -119,7 +124,13 @@ func Replay(
 	if err = validateReplayOpaqueStates(ctx, copyRecord.Manifest, index, codec); err != nil {
 		return ReplayResult{}, err
 	}
-	result := ReplayResult{Manifest: copyRecord.Manifest, Outputs: nil, Artifacts: nil, WireArtifacts: nil}
+	result := ReplayResult{
+		TargetOmissions: maps.Clone(copyRecord.Manifest.TargetOmissions),
+		Manifest:        copyRecord.Manifest,
+		Outputs:         nil,
+		Artifacts:       nil,
+		WireArtifacts:   nil,
+	}
 	for _, output := range copyRecord.Manifest.Outputs {
 		if cancelErr := ctx.Err(); cancelErr != nil {
 			return ReplayResult{}, cancelErr
@@ -194,6 +205,9 @@ func validateReplayMessageCodecs(
 }
 
 func validateReplayExpectation(manifest CompileManifest, expected ReplayExpectation) error {
+	if manifest.Revision != expected.Revision || !maps.Equal(manifest.TargetOmissions, expected.TargetOmissions) {
+		return ErrReplayMismatch
+	}
 	if manifest.Digest != expected.ManifestDigest || manifest.SourceRevision != expected.SourceRevision ||
 		manifest.Encoding != expected.Encoding || !maps.Equal(manifest.Stages, expected.Stages) {
 		return ErrReplayMismatch

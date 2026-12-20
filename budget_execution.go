@@ -16,7 +16,7 @@ func (p *BudgetPipeline) Apply(ctx context.Context, messages []Message) (BudgetR
 
 // ApplyWithLimit uses the actual remaining capacity after compile reservations.
 func (p *BudgetPipeline) ApplyWithLimit(ctx context.Context, messages []Message, limit int) (BudgetResult, error) {
-	return p.applyLimit(beginBudget(ctx, ""), messages, limit)
+	return p.applyLimit(beginBudget(isolateInvocation(ctx), ""), messages, limit)
 }
 
 func (p *BudgetPipeline) applyLimit(ctx context.Context, messages []Message, limit int) (BudgetResult, error) {
@@ -81,7 +81,6 @@ func (p *BudgetPipeline) applyLimit(ctx context.Context, messages []Message, lim
 	if err = ctx.Err(); err != nil {
 		return BudgetResult{}, err
 	}
-	recordBudgetDecision(ctx, decision)
 	return BudgetResult{Messages: cur, Decision: decision.clone()}, nil
 }
 
@@ -111,6 +110,9 @@ func (p *BudgetPipeline) executeOverflow(
 	decision *BudgetDecision,
 ) ([]Message, error) {
 	required, evictable := splitRequired(before, selected)
+	if err := p.optionalStrictOverflow(ctx, required, evictable, decision); err != nil {
+		return nil, err
+	}
 	if out, handled, evictionErr := p.tryCompleteEviction(ctx, before, selected, required, decision); handled {
 		return out, evictionErr
 	}
@@ -202,7 +204,8 @@ func (p *BudgetPipeline) evictOptional(ctx context.Context, messages []Message, 
 	if strategy == nil {
 		strategy = NewDropHeadStrategy(p.cfg.DropHead)
 	}
-	output, err := strategy.Apply(
+	apply, external := strategyCall(strategy)
+	output, err := apply(
 		ctx,
 		evictionCallbackInput(strategy, messages),
 		cost,
@@ -224,7 +227,14 @@ func (p *BudgetPipeline) evictOptional(ctx context.Context, messages []Message, 
 	if err = validateEvictableRounds(output); err != nil {
 		return nil, err
 	}
-	return ownCompileMessages(output)
+	result, err := ownCompileMessages(output)
+	if err != nil {
+		return nil, err
+	}
+	if external {
+		recordStrategyResult(ctx, messages, result)
+	}
+	return result, ctx.Err()
 }
 
 // Attribute a protection only when it covers the measured set alone.

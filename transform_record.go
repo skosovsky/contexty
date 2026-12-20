@@ -63,6 +63,7 @@ func (c TransformChain) Final() TransformRecord {
 // CompileResult contains caller-owned mutable DTOs and immutable state views,
 // with O(1) traceability by Message.ID.
 type CompileResult struct {
+	TargetOmissions    map[string]TargetOmission
 	PreparedSnapshot   ConversationSnapshot
 	Selection          *SelectionDecision
 	BudgetDecisions    []CompileBudgetDecision

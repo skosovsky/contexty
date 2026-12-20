@@ -51,6 +51,20 @@ func fixtureReplayBlobFixture(t *testing.T) (*fixtureReplayBlobBackend, contexty
 	contexty.SavedCompileRecord, contexty.ReplayExpectation,
 ) {
 	t.Helper()
+	return replayBlobRequest(t, nil)
+}
+
+func replayBlobRequest(
+	t *testing.T,
+	targets []contexty.CompileTarget,
+) (*fixtureReplayBlobBackend, contexty.BlobDescriptor, contexty.SavedCompileRecord, contexty.ReplayExpectation) {
+	var names []string
+	var history []contexty.Message
+	if len(targets) > 0 {
+		history = failureMessages()
+		names = []string{targets[0].Name}
+	}
+	t.Helper()
 	backend, err := memory.New(memory.Config{Namespace: "replay", MaxObjectBytes: 20000,
 		Authorize: func(_ context.Context, access memory.Access) error {
 			if access.Action == memory.ActionCheck && access.ScopeRef != "fresh-replay" {
@@ -74,15 +88,20 @@ func fixtureReplayBlobFixture(t *testing.T) (*fixtureReplayBlobBackend, contexty
 	require.NoError(t, err)
 	engine := fixtureEngine(
 		contexty.WithTraceProfile(fixtureTraceProfile()),
-		contexty.WithCompileRecording(fixtureRecordProfile()),
+		contexty.WithCompileRecording(fixtureRecordProfile(names...)),
 		contexty.WithCompileContentCapture(
 			contexty.Descriptor{ID: "privacy", Revision: "pinned"},
 			fixtureContentPolicy(fixtureAllowContent),
 		),
 	)
 	result, err := engine.CompileSnapshot(context.Background(), contexty.CompileRequest{
-		CompilationID: "blob-replay", Artifacts: []contexty.ContextArtifact{*prepared.Artifact},
-		Lineage: prepared.Lineage, Origins: []contexty.ContentRef{prepared.Artifact.Blob.Original}})
+		History:       history,
+		Targets:       targets,
+		CompilationID: "blob-replay",
+		Artifacts:     []contexty.ContextArtifact{*prepared.Artifact},
+		Lineage:       prepared.Lineage,
+		Origins:       []contexty.ContentRef{prepared.Artifact.Blob.Original},
+	})
 	require.NoError(t, err)
 	accepted, err := result.Record.Accept("host-accept")
 	require.NoError(t, err)

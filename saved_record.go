@@ -69,14 +69,18 @@ func (r SavedCompileRecord) Validate() error {
 }
 
 func (r SavedCompileRecord) contentIndex() (map[ContentRef]SavedContent, error) {
+	allowed := captureReferences(r.Manifest)
 	index := make(map[ContentRef]SavedContent, len(r.Content))
 	for _, content := range r.Content {
 		if err := validateSavedContent(content, r.Manifest.Encoding); err != nil {
 			return nil, err
 		}
 		ref := baseContentRef(content.Ref)
-		if _, duplicate := index[ref]; duplicate {
+		if _, duplicate := index[ref]; duplicate || !allowed[savedRequirement{ref: ref, kind: ""}] {
 			return nil, ErrReplayContentMismatch
+		}
+		if !allowed[savedRequirement{ref: ref, kind: content.Kind}] {
+			return nil, ErrUnsupportedReplay
 		}
 		index[ref] = content
 	}
@@ -86,7 +90,7 @@ func (r SavedCompileRecord) contentIndex() (map[ContentRef]SavedContent, error) 
 			return nil, err
 		}
 		ref = baseContentRef(ref)
-		if _, contradictory := index[ref]; contradictory {
+		if _, contradictory := index[ref]; contradictory || !allowed[savedRequirement{ref: ref, kind: ""}] {
 			return nil, ErrReplayContentMismatch
 		}
 		if _, duplicate := denied[ref]; duplicate {
@@ -295,4 +299,34 @@ func opaqueSavedRequirements(decision *OpaqueStateDecision) []savedRequirement {
 		requirements = append(requirements, savedRequirement{ref: drop.Message, kind: SavedMessage})
 	}
 	return requirements
+}
+
+// Optional raw inputs may be kept even when replay needs only their projections.
+// No other ref can be supplied by attaching extra bodies to an accepted record.
+func captureReferences(m CompileManifest) map[savedRequirement]bool {
+	refs := make(map[savedRequirement]bool)
+	add := func(ref ContentRef, kind SavedContentKind) {
+		ref = baseContentRef(ref)
+		refs[savedRequirement{ref: ref, kind: kind}] = true
+		refs[savedRequirement{ref: ref, kind: ""}] = true
+	}
+	for _, item := range requiredSavedContent(m) {
+		add(item.ref, item.kind)
+	}
+	for _, segments := range [][]ManifestSegment{m.Inputs, m.PreparedInputs} {
+		for _, seg := range segments {
+			kind := SavedMessage
+			if seg.Name == manifestArtifactsSegment {
+				kind = SavedArtifact
+			}
+			for _, ref := range seg.Messages {
+				add(ref, kind)
+			}
+		}
+	}
+	for _, item := range m.Materializations {
+		add(item.Artifact, SavedArtifact)
+		add(item.Message, SavedMessage)
+	}
+	return refs
 }

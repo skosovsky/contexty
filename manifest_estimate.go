@@ -15,7 +15,17 @@ func validateManifestEstimateReports(manifest CompileManifest) error {
 		}
 	}
 	for _, budget := range manifest.Budgets {
-		if budget.ReportProfile != nil && !seen[manifestChannelKey{kind: budget.Kind, name: budget.Target}] {
+		if budget.ReportProfile == nil {
+			continue
+		}
+		if err := budget.ReportProfile.validate(); err != nil {
+			return err
+		}
+		if budget.ReportProfile.Encoding != manifest.Encoding {
+			return ErrStaleEstimate
+		}
+		if manifestHasOutput(manifest.Outputs, budget.Kind, budget.Target) &&
+			!seen[manifestChannelKey{kind: budget.Kind, name: budget.Target}] {
 			return ErrMissingEstimateReport
 		}
 	}

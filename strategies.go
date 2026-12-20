@@ -47,6 +47,16 @@ func (s *dropStrategy) Apply(
 	msgs []Message,
 	originalTokens int,
 	limit int,
+	counter TokenEstimator,
+) ([]Message, error) {
+	return s.apply(isolateInvocation(ctx), msgs, originalTokens, limit, counter)
+}
+
+func (s *dropStrategy) apply(
+	ctx context.Context,
+	msgs []Message,
+	originalTokens int,
+	limit int,
 	_ TokenEstimator,
 ) ([]Message, error) {
 	if err := ctx.Err(); err != nil {
@@ -69,6 +79,16 @@ func NewDropTailStrategy() EvictionStrategy {
 }
 
 func (s *dropTailStrategy) Apply(
+	ctx context.Context,
+	msgs []Message,
+	originalTokens int,
+	limit int,
+	estimator TokenEstimator,
+) ([]Message, error) {
+	return s.apply(isolateInvocation(ctx), msgs, originalTokens, limit, estimator)
+}
+
+func (s *dropTailStrategy) apply(
 	ctx context.Context,
 	msgs []Message,
 	originalTokens int,
@@ -133,6 +153,16 @@ func NewDropHeadStrategy(cfg DropHeadConfig) EvictionStrategy {
 }
 
 func (s *dropHeadStrategy) Apply(
+	ctx context.Context,
+	msgs []Message,
+	originalTokens int,
+	limit int,
+	counter TokenEstimator,
+) ([]Message, error) {
+	return s.apply(isolateInvocation(ctx), msgs, originalTokens, limit, counter)
+}
+
+func (s *dropHeadStrategy) apply(
 	ctx context.Context,
 	msgs []Message,
 	originalTokens int,
@@ -336,4 +366,46 @@ func (state *dropHeadState) removeUnit(start, end int) {
 		state.deleted[index] = true
 		state.total -= state.weights[index]
 	}
+}
+
+// Direct calls from host code have their own scope. Internal calls retain
+// the built-in strategy's exact observation and truncation semantics.
+func strategyCall(
+	strategy EvictionStrategy,
+) (func(context.Context, []Message, int, int, TokenEstimator) ([]Message, error), bool) {
+	switch s := strategy.(type) {
+	case *dropStrategy:
+		return s.apply, false
+	case *dropTailStrategy:
+		return s.apply, false
+	case *dropHeadStrategy:
+		return s.apply, false
+	case *strictStrategy:
+		return s.Apply, false
+	default:
+		return s.Apply, true
+	}
+}
+
+// A host can delegate to a built-in, then edit or discard its result. Only
+// the IDs missing from the returned block count as evictions in this compile.
+func recordStrategyResult(ctx context.Context, before, after []Message) {
+	if len(after) == 0 {
+		reportEvictions(ctx, before, nil, EvictionReasonBudget)
+		return
+	}
+	kept := messageIDSet(after)
+	var retained []Message
+	for _, msg := range before {
+		if _, ok := kept[msg.ID]; ok {
+			retained = append(retained, msg)
+		}
+	}
+	// Standalone callers may omit IDs. Match those messages by value.
+	for _, msg := range after {
+		if msg.ID == "" {
+			retained = append(retained, msg)
+		}
+	}
+	reportEvictions(ctx, before, retained, EvictionReasonTruncate)
 }

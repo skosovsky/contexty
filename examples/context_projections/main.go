@@ -64,10 +64,16 @@ func main() {
 				IncludeCurrentTurn: true,
 				Budget:             budget(answerLimit),
 			},
-			{Name: "classifier", Segments: []contexty.SegmentName{contexty.SegmentHistory},
-				IncludeCurrentTurn: true, Budget: budget(classifierLimit), Selection: &contexty.SelectionPolicy{
+			{
+				Name:               "classifier",
+				OnBudgetOverflow:   contexty.Omit,
+				Segments:           []contexty.SegmentName{contexty.SegmentHistory},
+				IncludeCurrentTurn: true,
+				Budget:             budget(classifierLimit),
+				Selection: &contexty.SelectionPolicy{
 					Identity: contexty.Descriptor{ID: "host/recent-first", Revision: "1"}, Select: prioritizeRecent,
-				}},
+				},
+			},
 		},
 	})
 	if err != nil {
@@ -81,9 +87,13 @@ func main() {
 		}
 		panic(err)
 	}
-	fmt.Printf("prepared history=%d main history=%d answer=%d classifier=%d\n",
-		len(result.PreparedSnapshot.Segment(contexty.SegmentHistory)), len(result.Payload.History),
-		len(result.Projections["answer"].Messages), len(result.Projections["classifier"].Messages))
+	if reason, omitted := result.TargetOmissions["classifier"]; omitted {
+		fmt.Printf("classifier skipped: need %d, available %d tokens\n", reason.Required, reason.Limit)
+	} else {
+		fmt.Printf("prepared history=%d main history=%d answer=%d classifier=%d\n",
+			len(result.PreparedSnapshot.Segment(contexty.SegmentHistory)), len(result.Payload.History),
+			len(result.Projections["answer"].Messages), len(result.Projections["classifier"].Messages))
+	}
 
 	// The host chooses main for durability and restores its compile-only changes.
 	// Answer/classifier summaries or prompt snapshots are not merged into this state.

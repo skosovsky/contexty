@@ -71,7 +71,9 @@ type contentCapture struct {
 	codec    JSONSerializer
 	encoding Descriptor
 	kept     map[ContentRef]SavedContent
-	denied   map[ContentRef]struct{}
+	// blocked also remembers denials from discarded branches without publishing their refs.
+	blocked map[ContentRef]struct{}
+	denied  map[ContentRef]struct{}
 }
 
 func contentCaptureFrom(ctx context.Context) *contentCapture {
@@ -83,8 +85,16 @@ func (e *Engine) startContentCapture(ctx context.Context, request CompileRequest
 	if e.capture == nil {
 		return ctx, nil
 	}
-	capture := &contentCapture{options: *e.capture, codec: e.trace.Codec, encoding: e.trace.Encoding,
-		kept: make(map[ContentRef]SavedContent), denied: make(map[ContentRef]struct{})}
+	capture := &contentCapture{
+		options:  *e.capture,
+		codec:    e.trace.Codec,
+		encoding: e.trace.Encoding,
+		blocked: make(
+			map[ContentRef]struct{},
+		),
+		kept:   make(map[ContentRef]SavedContent),
+		denied: make(map[ContentRef]struct{}),
+	}
 	ctx = context.WithValue(ctx, contentCaptureKey{}, capture)
 	if err := capture.inputs(ctx, request); err != nil {
 		return ctx, err
@@ -167,13 +177,14 @@ func (c *contentCapture) keep(ctx context.Context, content SavedContent, purpose
 	}
 	ref := baseContentRef(content.Ref)
 	if !approved {
+		c.blocked[ref] = struct{}{}
+	}
+	if _, blocked := c.blocked[ref]; blocked {
 		c.denied[ref] = struct{}{}
 		delete(c.kept, ref)
 		return nil
 	}
-	if _, denied := c.denied[ref]; !denied {
-		c.kept[ref] = content.clone()
-	}
+	c.kept[ref] = content.clone()
 	return nil
 }
 
