@@ -1,11 +1,13 @@
 # Repository verification
 
-Make invokes standard Go commands and golangci-lint directly. Modules are discovered
+Make uses a Python 3.9+ runner for Go commands and golangci-lint. Modules are discovered
 from go.mod files, excluding hidden directories and vendor. All commands use
-GOWORK=off. There is no aggregate check target or tool version validation target.
+GOWORK=off. See the [release runbook](release/runbook.md) for full verification.
 
 | Command | Scope |
 |---|---|
+| `make matrix` | Full release sequence, including live tests. |
+| `make vuln` | govulncheck v1.11.0 with public database timestamp. |
 | `make modules` | List all discovered development modules. |
 | `make test` | Fresh ordinary race tests across all modules. |
 | `make test-integration` | Files with integration build tag; execute TestIntegration… functions only. |
@@ -26,8 +28,10 @@ GOWORK=off go test -race -tags=e2e -run '^TestE2E' ./...
 ```
 
 Recipes use tools from PATH and explicitly propagate command failures.
-Tool versions are pinned in CI, not enforced by Make. CI and source release gates
-run lint, fresh unit tests, integration and e2e sequentially.
+CI runs lint, fresh unit tests, integration and e2e sequentially.
+The runner compares test registrations with build constraints and JSON events.
+Set RELEASE_GATE=1 to fail on skipped tests. Run `python3 scripts/test_checks.py -v`
+with the pinned scanner on PATH for the offline verification fixtures.
 
 ## Contexty profiles
 
@@ -52,4 +56,4 @@ adapters and incur no API charges; no paid provider test is currently supplied.
 The tooling package tests the actual Bash release against disposable bare repositories.
 It belongs to the root module and adds no runtime executable or module.
 CI pins Go 1.27.2 and golangci-lint 2.14.0; local commands use tools from PATH.
-No Python or PDF runtime is required for verification or release.
+The Python tooling uses the standard library.

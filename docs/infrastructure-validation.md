@@ -1,4 +1,6 @@
-# Infrastructure migration verification
+# Historical infrastructure verification
+
+This report covers the earlier migration. See the [current runbook](release/runbook.md).
 
 Validated working tree on local main, based on 912c041. Reference:
 [ragy 91e3ff2cdc87c49b5ad9d1cf0afa23d35832521e](https://github.com/skosovsky/ragy/tree/91e3ff2cdc87c49b5ad9d1cf0afa23d35832521e).

@@ -24,7 +24,7 @@ test double and provides no compatibility alias. Its error behavior is unchanged
 `contexty.FixedEstimator` remains a supported deterministic estimator; its
 configuration continues to participate in recording identity.
 
-This public API removal requires `make release-break`, not `make release-patch`.
+This public API removal requires `make release RELEASE_SOURCE=<full-sha>`, not `make release-patch`.
 
 ## Replaced public contracts
 
@@ -252,7 +252,7 @@ See [the prefix contract](prefix-diagnostics.md) and
 - Store only host-approved bytes; accept complete records separately from proposals.
 - Wire fresh resource/blob authorization and retention/cleanup protocols.
 - Test overflow, denial, cancellation, missing/stale dependencies and private export.
-- Run `make lint`, `make test`, `make test-integration` and `make test-e2e` before release approval.
+- Run the full [release matrix](release/runbook.md) on the saved source SHA before release approval.
 
 ## Retention and compaction budget
 
@@ -475,4 +475,4 @@ final budget report to the actual native request/profile; deduct reservations
 once. Append current turn once and commit only terminal complete history through
 CAS. See the [offline consumer](../integration/chat/README.md) for runnable code.
 
-This semantic contract change requires `make release-break`.
+This semantic contract change requires `make release RELEASE_SOURCE=<full-sha>`.
