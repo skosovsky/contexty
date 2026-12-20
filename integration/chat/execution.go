@@ -145,41 +145,7 @@ func (m Mapper) CompileTurn(
 		}
 	}
 	current := contexty.NewCurrentTurn(turn)
-	stages := make(map[string]contexty.Descriptor)
-	for _, stage := range []string{"source", "project", "opaque-state", "prompt-template", "prompt", "patch", "merge", "format", "role", "hook", "budget"} {
-		stages[stage] = contexty.Descriptor{ID: "host/" + stage, Revision: profileRevision}
-	}
-	engine := contexty.NewEngine(
-		contexty.WithTraceProfile(
-			contexty.TraceProfile{
-				Encoding: contexty.Descriptor{ID: "host/json", Revision: profileRevision},
-				Codec:    m.Codec,
-				Stages:   stages,
-				Labels: contexty.LabelProjection{
-					Registry:      m.Codec.Extensions,
-					Policy:        preserveLabels{},
-					RequiredTypes: nil,
-				},
-				Mapping:        nil,
-				RequireOrigins: false,
-				Codecs:         nil,
-			},
-		),
-		contexty.WithOpaqueStatePolicy(
-			contexty.OpaqueStatePolicy{
-				Identity:    contexty.Descriptor{ID: "host-state-policy", Revision: profileRevision},
-				Profile:     m.Profile,
-				Invalidated: contexty.OpaqueFailClosed,
-			},
-		),
-		contexty.WithOutputPolicy(
-			contexty.OutputPolicy{Identity: contexty.Descriptor{ID: "host-output-policy", Revision: profileRevision},
-				Project: func(_ context.Context, input contexty.OutputPolicyInput) (contexty.AbstractPayload, error) {
-					return input.Payload, nil
-				}},
-		),
-	)
-	return engine.CompileSnapshot(
+	return m.turnEngine().CompileSnapshot(
 		ctx,
 		contexty.CompileRequest{
 			DeferredResources:      nil,
@@ -216,26 +182,16 @@ func (m Mapper) CommitTerminal(ctx context.Context, store contexty.ConversationS
 	if turn.ID == "" || turn.Role != contexty.RoleUser {
 		return ErrUnsupported
 	}
-	if !terminal || response == nil || response.Outcome != prompty.OutcomeCompleted {
-		return ErrIncomplete
+	if err := validateTerminal(response, terminal); err != nil {
+		return err
 	}
-	result, _, err := m.Import(
-		[]Record{{ID: turn.ID + ":result", SourceRefs: nil, Message: prompty.ChatMessage{
-			CachePolicy: nil, Provenance: nil, Metadata: nil, LayerKind: "",
-			Role:                    prompty.RoleAssistant,
-			Content:                 response.Content,
-			ProviderState:           response.ProviderState,
-			Annotations:             response.Annotations,
-			MessageAnnotations:      response.MessageAnnotations,
-			ContinuationUnavailable: response.ContinuationUnavailable,
-		}}},
-		now,
-	)
+	assistant, err := response.AssistantMessage()
 	if err != nil {
 		return err
 	}
-	if len(result[0].ToolCallParts()) > 0 {
-		return ErrIncomplete
+	result, _, err := m.Import([]Record{{ID: turn.ID + ":result", SourceRefs: nil, Message: assistant}}, now)
+	if err != nil {
+		return err
 	}
 	state, err := store.LoadState(ctx, conversationID)
 	if err != nil {
@@ -256,7 +212,8 @@ func (m Mapper) CommitTerminal(ctx context.Context, store contexty.ConversationS
 	}
 
 	if savedTurn != nil || savedResult != nil {
-		if savedTurn != nil && savedResult != nil && contexty.MessageEqual(*savedTurn, turn) &&
+		// Match the store snapshot, which canonicalizes empty reference lists.
+		if savedTurn != nil && savedResult != nil && contexty.MessageEqual(*savedTurn, turn.Clone()) &&
 			contexty.MessageEqual(*savedResult, result[0]) {
 			return nil
 		}
@@ -324,4 +281,60 @@ func (preserveLabels) ProjectLabels(
 	_ contexty.Descriptor,
 ) (contexty.LabelDecision, error) {
 	return contexty.LabelDecision{Extensions: output.Extensions, Upgrade: false, DecisionRef: ""}, nil
+}
+
+func (m Mapper) turnEngine() *contexty.Engine {
+	stages := make(map[string]contexty.Descriptor)
+	for _, stage := range []string{"source", "project", "opaque-state", "prompt-template", "prompt", "patch", "merge", "format", "role", "hook", "budget"} {
+		stages[stage] = contexty.Descriptor{ID: "host/" + stage, Revision: profileRevision}
+	}
+	return contexty.NewEngine(
+		contexty.WithTraceProfile(
+			contexty.TraceProfile{
+				Encoding: contexty.Descriptor{ID: "host/json", Revision: profileRevision},
+				Codec:    m.Codec,
+				Stages:   stages,
+				Labels: contexty.LabelProjection{
+					Registry:      m.Codec.Extensions,
+					Policy:        preserveLabels{},
+					RequiredTypes: nil,
+				},
+				Mapping:        nil,
+				RequireOrigins: false,
+				Codecs:         nil,
+			},
+		),
+		contexty.WithOpaqueStatePolicy(
+			contexty.OpaqueStatePolicy{
+				Identity:    contexty.Descriptor{ID: "host-state-policy", Revision: profileRevision},
+				Profile:     m.Profile,
+				Invalidated: contexty.OpaqueFailClosed,
+			},
+		),
+		contexty.WithOutputPolicy(
+			contexty.OutputPolicy{Identity: contexty.Descriptor{ID: "host-output-policy", Revision: profileRevision},
+				Project: func(_ context.Context, input contexty.OutputPolicyInput) (contexty.AbstractPayload, error) {
+					return input.Payload, nil
+				}},
+		),
+	)
+}
+
+func validateTerminal(response *prompty.Response, terminal bool) error {
+	if !terminal || response == nil {
+		return ErrIncomplete
+	}
+	if err := prompty.ValidateResponseMetadata(response); err != nil {
+		return errors.Join(ErrIncomplete, err)
+	}
+	if response.Outcome != prompty.OutcomeCompleted {
+		return errors.Join(
+			ErrIncomplete,
+			&prompty.OutcomeError{Outcome: response.Outcome, FinishReason: response.FinishReason},
+		)
+	}
+	if _, err := response.StrictText(); err != nil {
+		return errors.Join(ErrIncomplete, err)
+	}
+	return nil
 }

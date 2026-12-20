@@ -79,9 +79,9 @@ func TestE2ETerminalCommitAndCurrentTurn(t *testing.T) {
 	)
 	messages, _ := mustImport(t, mapper, []Record{plainRecord("turn", prompty.RoleUser, "question")})
 	turn := messages[0]
-	response := &prompty.Response{
-		Outcome: prompty.OutcomeCompleted,
-		Content: []prompty.ContentPart{prompty.TextPart{Text: "answer"}},
+	response, streamErr := consumeAnswer(answerStream(ctx, prompty.OutcomeCompleted, "complete"), false)
+	if streamErr != nil {
+		t.Fatal(streamErr)
 	}
 	state, _ := store.LoadState(ctx, "conversation")
 	// Act.
@@ -117,7 +117,7 @@ func TestE2ETerminalCommitAndCurrentTurn(t *testing.T) {
 		0,
 		turn,
 		&incomplete,
-		true,
+		false,
 		now,
 	); !errors.Is(
 		err,
@@ -155,6 +155,25 @@ func TestE2ETerminalCommitAndCurrentTurn(t *testing.T) {
 	state, _ = store.LoadState(ctx, "conversation")
 	if len(state.Segment(contexty.SegmentHistory)) != 2 || state.Version() != 1 {
 		t.Fatal("duplicate commit")
+	}
+	other, streamErr := consumeAnswer(answerStream(ctx, prompty.OutcomeCompleted, "changed"), false)
+	if streamErr != nil {
+		t.Fatal(streamErr)
+	}
+	if err = mapper.CommitTerminal(
+		ctx,
+		store,
+		"conversation",
+		0,
+		turn,
+		other,
+		true,
+		now,
+	); !errors.Is(
+		err,
+		ErrStaleExecution,
+	) {
+		t.Fatal("changed result under stable ID", err)
 	}
 	turn.ID = "next"
 	if err = mapper.CommitTerminal(

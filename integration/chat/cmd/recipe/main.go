@@ -90,6 +90,15 @@ func run() error {
 	terminal := prompty.NewResponse(
 		[]prompty.ContentPart{prompty.TextPart{Text: "Host owns integration and execution.", CachePolicy: nil}},
 	)
+	if err = prompty.ValidateResponseMetadata(terminal); err != nil {
+		return err
+	}
+	if terminal.Outcome != prompty.OutcomeCompleted {
+		return chat.ErrIncomplete
+	}
+	if _, err = terminal.StrictText(); err != nil {
+		return err
+	}
 	if err = mapper.CommitTerminal(
 		ctx,
 		store,

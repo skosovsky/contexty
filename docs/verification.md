@@ -38,13 +38,14 @@ with the pinned scanner on PATH for the offline verification fixtures.
 All four modules are discovered, tested and published: core, PostgreSQL, Redis and
 integration/chat. Store modules and the chat consumer retain development replacements
 for core; GOWORK=off makes these dependencies explicit. Prompty is pinned to its
-published v0.15.0; no adjacent checkout is required.
+published v0.18.0. This raises the minimum for chat to Go 1.27.5.
+No adjacent checkout is required.
 
 PostgreSQL, Redis standalone and Redis Cluster use integration-tagged tests. They
 start isolated containers and clean them with t.Cleanup. Docker daemon availability
 is mandatory; selected tests fail rather than skip when prerequisites are missing.
-The published v0.12.0 compatibility subset runs in an isolated module with no replaces;
-it does not prove the current source contract.
+The published core and chat v0.13.4 run with prompty v0.17.3 in an isolated module without replacements.
+This graph requires Go 1.27.2 or later and does not prove the current source contract.
 
 The offline chat consumer uses e2e for persistence/restore and terminal history CAS,
 including cancellation and concurrent writers. Mapping and focused adversarial cases

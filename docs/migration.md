@@ -476,3 +476,18 @@ once. Append current turn once and commit only terminal complete history through
 CAS. See the [offline consumer](../integration/chat/README.md) for runnable code.
 
 This semantic contract change requires `make release RELEASE_SOURCE=<full-sha>`.
+
+## Chat with prompty v0.18.0
+
+Build the optional chat module on Go 1.27.5 or later. Align the host and provider
+adapter with the selected prompty version. Retain stable record IDs, continuation
+IDs and codec descriptors across restore. Use a single text part for tool results.
+The mapper rejects JSON results and composite results. Keep tool argument JSON
+as a string to avoid rounding large integers.
+
+Drain the stream and check the iteration error and final status. For a complete
+response, check ValidateResponseMetadata, OutcomeCompleted and StrictText before
+setting the terminal flag. CommitTerminal uses Response.AssistantMessage and
+rejects incomplete or invalid results before reading state. Repeating the
+same pair is safe. If either ID already has different content, reload the conversation and reconcile
+the host turn before retrying. See [supported mapping](supported-mapping.md).

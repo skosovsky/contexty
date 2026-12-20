@@ -47,6 +47,17 @@ marker in two of two URLs, with no marker on a query-free control.
 Keep sensitive data out of URLs and remove sensitive attributes before
 export. These checks used a fake transport and no network exporter.
 
+## Chat upgrade, 2026-12-20
+
+On darwin/arm64 the current mapper passed race tests and four offline E2E
+tests with published prompty v0.17.3 on Go 1.27.2 and v0.18.0 on Go 1.27.5.
+The latter requires Go 1.27.5 and is the selected dependency. An independent
+development checkout also passed on Go 1.27.5. Its contents differ from the
+release. The recipe produced identical request bytes across those graphs
+and the previous v0.15.0 control (179 bytes, version 1, two messages).
+govulncheck v1.11.0 found no called vulnerabilities in chat or its recipe
+with the selected graph on Go 1.27.5 using the December 16 database above.
+
 ## Historical infrastructure verification
 
 This report covers the earlier migration. See the [current runbook](release/runbook.md).

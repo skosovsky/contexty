@@ -37,7 +37,8 @@ once), tools, memory. This is a host choice, not provider instruction precedence
 | SourceRefs and native provenance/layer kind | Exact preservation in host records and codec; no inferred source authority |
 | Native JSON metadata/annotation values | Semantic JSON preservation, including large integers |
 | Core Actor/Origin/LLMCache/Provenance and unrecognized extensions | Unsupported in this profile |
-| Native cache controls, argument chunks, unavailable continuation | Explicit unsupported |
+| Native cache controls, argument chunks | Explicit unsupported |
+| ContinuationUnavailable | Import returns `prompty.ErrStateUnavailable` without partial output |
 
 Unsupported mapping returns the consumer's `ErrUnsupported`. No partial output
 is returned. This is an executable subset, not a claim that native messages and
@@ -84,3 +85,29 @@ and terminal assistant message. Stable turn/result IDs make successful retries
 idempotent; CAS conflicts preserve concurrent writes. Interrupted history needs a
 separate explicit host decision. The example uses an in-memory store and offline
 terminal response, not a durable backend or a live execution engine.
+
+## Prompty boundary
+
+The host adapts its own types explicitly to ordered Record values.
+Mapper.Import consumes prompty.ChatMessage and returns owned semantic
+messages plus mandatory state IDs. Mapper.Export checks continuation with
+prompty.ValidateContinuation and reconstructs the native parts. The default
+tool result contains exactly one text value. A JSON result in the audit
+bridge was rendered as text. This profile rejects that conversion.
+
+CompileTurn passes one user turn to CompileSnapshot. Prepare serializes the
+selected execution with prompty.MarshalExecution and StatePreserve. Restore
+with prompty.UnmarshalExecution, then ValidatePrepared against the retained
+source before invoking the model. The host owns dispatch and side effects.
+
+Consume Stream.Events through exhaustion. Check the final stream status,
+all transport and validation errors, prompty.ValidateResponseMetadata,
+OutcomeCompleted and strict text before asserting terminal completion.
+An early stop, cancellation, missing Finish, late failure, pause, tool call,
+refusal or incomplete response leaves the pair uncommitted even if a text
+delta was visible. CommitTerminal uses Response.AssistantMessage for the
+assistant projection. A confirmed retry with identical messages is a no-op.
+Empty and absent SourceRefs denote the same list after persistence.
+A change to a source reference is a content change.
+Different content under either ID returns ErrStaleExecution. A competing
+write preserves the winner and returns ErrConversationVersionConflict.

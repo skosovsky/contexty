@@ -1,27 +1,78 @@
 package chat_test
 
 import (
- "context"
- "encoding/json"
- "testing"
+	"reflect"
+	"runtime/debug"
+	"testing"
+	"time"
 
- "github.com/skosovsky/contexty"
- "github.com/skosovsky/prompty"
+	"github.com/skosovsky/contexty"
+	"github.com/skosovsky/contexty/integration/chat"
+	"github.com/skosovsky/prompty"
 )
 
 func TestPublishedBaseline(t *testing.T) {
- // Arrange.
- native:=prompty.NewExecution([]prompty.ChatMessage{{Role:prompty.RoleDeveloper,Content:[]prompty.ContentPart{prompty.ToolCallPart{ID:"call",Name:"number",Args:`{"n":9007199254740993}`}}}})
- // Act.
- wire,err:=prompty.MarshalExecution(native,prompty.WirePolicy{State:prompty.StatePreserve})
- // Assert.
- if err!=nil || wire.Messages[0].Role!=prompty.RoleDeveloper || wire.Messages[0].Content[0].Args!=`{"n":9007199254740993}` { t.Fatal("native baseline failed",err) }
- // Arrange.
- msg:=contexty.TextMessage(contexty.RoleUser,"baseline");msg.ID="message"
- // Act.
- compiled,err:=contexty.NewEngine().CompileSnapshot(context.Background(),contexty.CompileRequest{History:[]contexty.Message{msg}})
- // Assert.
- if err!=nil || len(compiled.Payload.History)!=1 { t.Fatal("context baseline failed",err) }
- data,err:=json.Marshal(wire)
- if err!=nil || len(data)==0 { t.Fatal(err) }
+	// Arrange a consumer that cannot silently select the workspace.
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		t.Fatal("missing module information")
+	}
+	want := map[string]string{"github.com/skosovsky/contexty": "v0.13.4", "github.com/skosovsky/contexty/integration/chat": "v0.13.4", "github.com/skosovsky/prompty": "v0.17.3"}
+	for _, dep := range info.Deps {
+		if dep.Replace != nil {
+			t.Fatal("unexpected replacement", dep.Path)
+		}
+		if v, found := want[dep.Path]; found {
+			if dep.Version != v {
+				t.Fatal(dep.Path, dep.Version)
+			}
+			delete(want, dep.Path)
+		}
+	}
+	if len(want) > 0 {
+		t.Fatal("missing modules", want)
+	}
+	now := time.Unix(100, 0)
+	mapper := chat.NewMapper(prompty.ProfileIdentity{Provider: "fixture", Endpoint: "https://fixture.invalid", Model: "offline"})
+	records := []chat.Record{
+		{ID: "rules", Message: prompty.ChatMessage{Role: prompty.RoleDeveloper, Content: []prompty.ContentPart{prompty.TextPart{Text: "rules"}}}},
+		{ID: "assistant", Message: prompty.ChatMessage{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{prompty.ToolCallPart{ID: "call", Name: "number", Args: `{"n":9007199254740993}`}}}},
+		{ID: "result", Message: prompty.ChatMessage{Role: prompty.RoleTool, Content: []prompty.ContentPart{prompty.ToolResultPart{ToolCallID: "call", Name: "number", IsError: true, Content: []prompty.ContentPart{prompty.TextPart{Text: "failed"}}}}}},
+	}
+	// Act through the published Mapper, compiler and native wire.
+	history, ids, err := mapper.Import(records, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := contexty.TextMessage(contexty.RoleUser, "next")
+	turn.ID = "next"
+	out, err := mapper.CompileTurn(t.Context(), contexty.EmptyState().WithSegment(contexty.SegmentHistory, history), turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := out.Payload.FlattenMessages()
+	prepared, err := mapper.Prepare(messages, ids, chat.ByteBudget{Window: 10000}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := prompty.MarshalExecution(prepared.Execution, prompty.WirePolicy{State: prompty.StatePreserve})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared.Execution, err = prompty.UnmarshalExecution(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Assert exact native data, including the large integer, and one current turn.
+	if err = mapper.ValidatePrepared(prepared, messages, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Execution.Messages) != 4 || messages[3].ID != "next" {
+		t.Fatal("unexpected history")
+	}
+	for i, r := range records {
+		if messages[i].ID != r.ID || !reflect.DeepEqual(prepared.Execution.Messages[i], r.Message) {
+			t.Fatal("changed record", i)
+		}
+	}
 }

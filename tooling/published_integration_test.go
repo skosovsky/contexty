@@ -14,7 +14,7 @@ func TestIntegrationPublishedBaseline(t *testing.T) {
 		t,
 		filepath.Join(dir, "go.mod"),
 		[]byte(
-			"module example.invalid/baseline\n\ngo 1.27.1\n\nrequire (\n github.com/skosovsky/contexty v0.12.0\n github.com/skosovsky/prompty v0.15.0\n)\n",
+			"module example.invalid/baseline\n\ngo 1.27.2\n\nrequire (\n github.com/skosovsky/contexty v0.13.4\n github.com/skosovsky/contexty/integration/chat v0.13.4\n github.com/skosovsky/prompty v0.17.3\n)\n",
 		),
 	)
 	write(

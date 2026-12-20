@@ -11,11 +11,12 @@ cd integration/chat && GOWORK=off go run ./cmd/recipe
 ```
 
 Run the recipe from integration/chat with GOWORK=off. The module's development
-replace points to the local core; prompty v0.15.0 resolves from its published tag.
+replace points to the local core; prompty v0.18.0 resolves from its published tag.
+Use Go 1.27.5 or later.
 Mapping and focused adversarial fixtures run as unit tests. Persistence/restore,
 terminal result, cancellation, concurrent CAS and the recipe run under e2e.
-The integration profile separately checks the published v0.12.0 baseline in a
-temporary module without replacements; it never counts as current-source acceptance.
+The integration profile separately checks the published v0.13.4 core and chat with prompty v0.17.3 in a
+temporary module without replacements.
 Release publishes this module with prepared manifests alongside core and stores.
 
 `Mapper.Import` accepts stable host records and returns semantic messages plus
@@ -41,7 +42,10 @@ immediately before use. Do not apply independent native normalization/truncation
 A provider-specific host can substitute its tokenizer and broader mapping profile.
 
 `CommitTerminal` requires an explicit terminal flag and completed native outcome.
-Only current user turn and terminal assistant response are appended through one
+For streaming, drain the stream and check both iteration errors and final status.
+Confirm completion only after ValidateResponseMetadata, OutcomeCompleted and
+StrictText succeed. A partial answer, tool call or early exit cannot authorize a write.
+Only the current user turn and terminal assistant response are appended through one
 CAS commit. The example is idempotent after a successful retry and preserves
 concurrent writes on conflict. Bind terminal continuation to the committed prefix.
 The host remains responsible for authenticating terminal events and persisting
@@ -50,3 +54,7 @@ mandatory IDs/codec descriptors. Usage is independent of the final request repor
 `cmd/recipe` executes the full offline path using an in-memory codec-backed store.
 These tests do not prove live provider replay, signature validity, token estimates
 or production durability.
+
+Use errors.Is with chat.ErrIncomplete for rejected outcomes and chat.ErrStaleExecution
+for a retry whose content conflicts with a saved pair. Reload and reconcile a
+conflict before dispatching another turn.
