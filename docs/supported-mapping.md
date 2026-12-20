@@ -188,3 +188,19 @@ See [TestHostReceipt](../integration/chat/receipt_test.go) for the standard
 profile. The example uses a private dispatch snapshot and serializes writers.
 Use a durable receipt store in an application. Block writes and model calls
 while reconciling a failed or ambiguous commit.
+
+## Tool result boundaries
+
+| Input | Base chat behaviour |
+|---|---|
+| One text block, including JSON-looking text | Preserves text, call ID, name and IsError. No JSON parsing. |
+| Several ordered blocks, including two texts or text and a scan | ErrUnsupported. No concatenation. |
+| Typed JSON, binary payload or structured error | ErrUnsupported on export. No conversion to text. |
+| Progress and control payloads | ErrUnsupported. Keep outside the transcript. |
+| Valid native cache policy on the message, result or nested text | ErrUnsupported. Malformed policies can fail native validation earlier with prompty.ErrCachePolicy. |
+| Partial argument stream | ErrUnsupported. Wait for complete arguments. |
+| Unknown semantic extension | ErrUnsupported on export. Register the matching codec before decoding stored data. |
+| Standalone user image or audio | Preserved independently of tool results. |
+
+Import fails atomically. See TestUnsupported, TestMalformedCachePolicy,
+TestRoundtrip and the [host experiment](../integration/chat/README.md#ordered-tool-results).

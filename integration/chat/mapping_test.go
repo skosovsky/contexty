@@ -130,7 +130,7 @@ func TestUnsupported(t *testing.T) {
 	mapper := fixtureMapper()
 	for _, part := range []prompty.ContentPart{prompty.ReasoningPart{Text: "reasoning"},
 		prompty.ToolResultPart{ToolCallID: "call", Content: []prompty.ContentPart{prompty.TextPart{Text: "caption"}, prompty.MediaPart{MediaType: "image", MIMEType: "image/png", Data: []byte{1}}}},
-		prompty.ToolCallPart{ID: "stream", ArgsChunk: "{"}, prompty.TextPart{Text: "cached", CachePolicy: &prompty.CachePolicy{}},
+		prompty.ToolCallPart{ID: "stream", ArgsChunk: "{"}, prompty.TextPart{Text: "cached", CachePolicy: &prompty.CachePolicy{Mechanism: prompty.CacheBlockMarker}},
 	} {
 		// Arrange.
 		record := Record{
@@ -138,10 +138,10 @@ func TestUnsupported(t *testing.T) {
 			Message: prompty.ChatMessage{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{part}},
 		}
 		// Act.
-		messages, _, err := mapper.Import([]Record{record}, time.Unix(100, 0))
+		messages, ids, err := mapper.Import(append(stateRecords(mapper), record), time.Unix(100, 0))
 		// Assert.
-		if err == nil || messages != nil {
-			t.Fatalf("unsupported accepted: %T", part)
+		if !errors.Is(err, ErrUnsupported) || messages != nil || ids != nil {
+			t.Fatalf("unsupported %T: %v", part, err)
 		}
 	}
 	// Arrange.
@@ -384,5 +384,18 @@ func TestPlainExecutionPinsActualDestination(t *testing.T) {
 	}
 	if prepared.Execution.ModelOptions.Model != "offline" {
 		t.Fatal("native execution did not pin model")
+	}
+}
+
+func TestMalformedCachePolicy(t *testing.T) {
+	// Arrange.
+	m := fixtureMapper()
+	r := plainRecord("bad", prompty.RoleUser, "input")
+	r.Message.Content[0] = prompty.TextPart{Text: "cached", CachePolicy: &prompty.CachePolicy{}}
+	// Act.
+	messages, ids, err := m.Import(append(stateRecords(m), r), time.Unix(100, 0))
+	// Assert.
+	if !errors.Is(err, prompty.ErrCachePolicy) || messages != nil || ids != nil {
+		t.Fatal(err)
 	}
 }

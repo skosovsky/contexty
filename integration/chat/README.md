@@ -70,3 +70,30 @@ An edited citation or a historical annotated record without annotation_binding
 requires a fresh Import of the host-verified record. The host validates offset
 units and ranges. Treat ErrStaleExecution as a stop before dispatch. After a
 restore check the source and the retained mandatory list, then ValidatePrepared.
+
+## Ordered tool results
+
+**Keep the base refusal.** Run `GOWORK=off go test -v -run '^TestCompositeRound$' .`
+in this module. The test host registers example/result/v1. It keeps a short
+text view for selection. The extension contains only the final tool result
+at part zero. Projection checks the decoder again and reconstructs the
+request from the validated prefix and result. Its independent receipt pins ordered message
+revisions, call ID, required state IDs and exact wire digest. Selection
+accepts or rejects the entire signed round. The wire cost includes the
+scan once. The view and checkpoint storage do not consume request bytes.
+
+The offline fixture measured 1,128 bytes before selection and after restart.
+The encoded messages occupied 3,665 bytes, excluding the host receipt.
+This measures StatePreserve JSON, not provider billing. Gemini represents
+ordered images with references and separate parts. OpenAI Responses uses
+an ordered output list and rejects IsError. Both carry call ID, ordered
+text and image content, MIME and inline bytes. They share a prompty input.
+Neither independently implements this checkpoint algorithm. The error
+case cannot be replayed through both, so no array is added to ToolPayload.
+
+Keep original media and the independent receipt under host control.
+For a one-time migration, read a copy of the original native request,
+register the versioned codec, rebuild the whole round and compare bytes,
+source references and revisions after a fresh decode. Recheck destination
+capabilities and current access before use. If only flattened text remains,
+stop. Never infer missing positions, signatures or media.
