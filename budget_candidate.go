@@ -9,8 +9,9 @@ import (
 // Host strategies remain responsible for their optional block; final admission
 // always verifies their composed output with the original estimator.
 func (p *BudgetPipeline) evictCompleteCandidate(
-	ctx context.Context, before []Message, required []bool, limit int,
+	ctx context.Context, before []Message, required []bool, decision *BudgetDecision,
 ) ([]Message, bool, error) {
+	limit, cost := decision.HardLimit, decision.BeforeTokens
 	strategy := p.cfg.TruncateStrategy
 	if strategy == nil {
 		strategy = NewDropHeadStrategy(p.cfg.DropHead)
@@ -31,8 +32,8 @@ func (p *BudgetPipeline) evictCompleteCandidate(
 	default:
 		return nil, false, nil
 	}
-	if strict {
-		return nil, true, ErrBudgetExceeded
+	if strict && firstOptionalIndex(required, false) >= 0 {
+		return nil, true, overflow(ctx, BudgetStrict, limit, cost, ErrBudgetExceeded)
 	}
 	cur := cloneMessageSlice(before)
 	selected := append([]bool(nil), required...)
@@ -42,14 +43,15 @@ func (p *BudgetPipeline) evictCompleteCandidate(
 		}
 		index := firstOptionalIndex(selected, tail)
 		if index < 0 {
-			return nil, true, p.requiredOverflowError(before)
+			return nil, true, p.requiredFailure(ctx, cur, decision, cost)
 		}
 		start, end := budgetCandidateUnit(cur, index, tail, keepAtomic)
 		cur, selected = removeBudgetCandidate(cur, selected, start, end, dropAll)
 		if minimum > 0 && optionalCount(selected) < minimum {
 			cur, selected = removeBudgetCandidate(cur, selected, 0, len(cur)-1, true)
 		}
-		cost, err := p.estimateBudgetMessages(ctx, cur)
+		var err error
+		cost, err = p.estimateBudgetMessages(ctx, cur)
 		if err != nil {
 			return nil, true, err
 		}

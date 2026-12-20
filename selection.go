@@ -409,14 +409,11 @@ func admitSelection(
 			continue
 		}
 		admitted[candidate.Ref] = true
-		fits, fitErr := selectionFits(ctx, candidates, admitted, pack, pipe)
+		fits, fitErr := selectionFits(ctx, candidates, admitted, pack, pipe, candidate.Required)
 		if fitErr != nil {
 			return nil, fitErr
 		}
 		if !fits {
-			if candidate.Required {
-				return nil, ErrBudgetExceeded
-			}
 			delete(admitted, candidate.Ref)
 		}
 	}
@@ -431,11 +428,20 @@ func candidateLocalAdmission(ctx context.Context, candidate ContextCandidate, pi
 	if pipe != nil {
 		estimator = pipe.estimator
 	}
-	reason, err := artifactSelectionReason(ctx, estimator, candidate.Artifact.BoundTurnID, *candidate.Artifact)
+	reason, tokens, err := artifactSelectionReason(ctx, estimator, candidate.Artifact.BoundTurnID, *candidate.Artifact)
 	if err != nil {
 		return false, err
 	}
 	if reason != "" && candidate.Required {
+		if reason == ReasonTokenBudgetExceeded {
+			return false, overflow(
+				ctx,
+				BudgetSelection,
+				candidate.Artifact.Budget.TokenLimit,
+				tokens,
+				ErrBudgetExceeded,
+			)
+		}
 		return false, ErrBudgetExceeded
 	}
 	return reason == "", nil
@@ -446,7 +452,7 @@ func selectionFits(
 	candidates []ContextCandidate,
 	admitted map[ContentRef]bool,
 	pack bool,
-	pipe *BudgetPipeline,
+	pipe *BudgetPipeline, required bool,
 ) (bool, error) {
 	if !pack || pipe == nil {
 		return true, nil
@@ -464,6 +470,9 @@ func selectionFits(
 	limit, err := pipe.cfg.Budget.Resolve()
 	if err != nil {
 		return false, err
+	}
+	if required && tokens > limit {
+		return false, overflow(ctx, BudgetSelection, limit, tokens, ErrBudgetExceeded)
 	}
 	return tokens <= limit, nil
 }

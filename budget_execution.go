@@ -1,6 +1,9 @@
 package contexty
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 // Apply executes a budget plan once and returns its output and decision.
 func (p *BudgetPipeline) Apply(ctx context.Context, messages []Message) (BudgetResult, error) {
@@ -13,6 +16,10 @@ func (p *BudgetPipeline) Apply(ctx context.Context, messages []Message) (BudgetR
 
 // ApplyWithLimit uses the actual remaining capacity after compile reservations.
 func (p *BudgetPipeline) ApplyWithLimit(ctx context.Context, messages []Message, limit int) (BudgetResult, error) {
+	return p.applyLimit(beginBudget(ctx, ""), messages, limit)
+}
+
+func (p *BudgetPipeline) applyLimit(ctx context.Context, messages []Message, limit int) (BudgetResult, error) {
 	if err := p.validateBudgetInvocation(ctx, limit); err != nil {
 		return BudgetResult{}, err
 	}
@@ -116,12 +123,12 @@ func (p *BudgetPipeline) executeOverflow(
 		}
 	}
 	if reserved > decision.HardLimit {
-		return nil, p.requiredOverflowError(before)
+		return nil, p.requiredFailure(ctx, required, decision, reserved)
 	}
 	if len(evictable) == 0 {
 		decision.AfterTokens = decision.BeforeTokens
 		if decision.AfterTokens > decision.HardLimit {
-			return nil, p.requiredOverflowError(before)
+			return nil, p.requiredFailure(ctx, required, decision, decision.AfterTokens)
 		}
 		return cloneMessageSlice(before), nil
 	}
@@ -148,7 +155,7 @@ func (p *BudgetPipeline) executeOverflow(
 		return nil, err
 	}
 	if decision.AfterTokens > decision.HardLimit {
-		return nil, ErrBudgetExceeded
+		return nil, overflow(ctx, BudgetRecomposed, decision.HardLimit, decision.AfterTokens, ErrBudgetExceeded)
 	}
 	return out, nil
 }
@@ -206,6 +213,12 @@ func (p *BudgetPipeline) evictOptional(ctx context.Context, messages []Message, 
 		return nil, canceled
 	}
 	if err != nil {
+		switch strategy.(type) {
+		case *strictStrategy, *dropTailStrategy:
+			if decision, ok := directFailure(err); ok {
+				return nil, overflow(ctx, decision.Stage, decision.Limit, decision.Required, decision.cause)
+			}
+		}
 		return nil, err
 	}
 	if err = validateEvictableRounds(output); err != nil {
@@ -214,21 +227,41 @@ func (p *BudgetPipeline) evictOptional(ctx context.Context, messages []Message, 
 	return ownCompileMessages(output)
 }
 
-func (p *BudgetPipeline) requiredOverflowError(messages []Message) error {
-	if len(p.cfg.Retention.MessageIDs)+len(p.cfg.Retention.ContentRefs)+len(p.cfg.Retention.Roles) > 0 {
-		return ErrRetentionExceedsBudget
+// Attribute a protection only when it covers the measured set alone.
+// All configured content references have already been resolved by selectRequired.
+func (p *BudgetPipeline) requiredFailure(
+	ctx context.Context,
+	required []Message,
+	decision *BudgetDecision,
+	cost int,
+) *BudgetFailure {
+	retention := len(p.cfg.Retention.ContentRefs) > 0
+	fixed, rolling, pending := false, false, false
+	for _, msg := range required {
+		isFixed := slices.Contains(p.fixedIDs, msg.ID)
+		fixed = fixed || isFixed
+		rolling = rolling || (!isFixed && p.rolling != nil)
+		retention = retention || slices.Contains(p.cfg.Retention.MessageIDs, msg.ID) ||
+			slices.Contains(p.cfg.Retention.Roles, msg.Role)
 	}
-	if p.rolling != nil {
-		return ErrRecentTailExceedsBudget
+	rounds, _ := p.inspectBudgetRounds(required)
+	for _, round := range rounds {
+		pending = pending || round.State == ToolRoundPending
 	}
-	if rounds, err := InspectToolRoundStates(messages, nil); err == nil {
-		for _, round := range rounds {
-			if round.State == ToolRoundPending {
-				return ErrPendingExceedsBudget
-			}
-		}
+	f := overflow(ctx, BudgetRequired, decision.HardLimit, cost, ErrBudgetExceeded)
+	switch {
+	case retention && !rolling && !pending && len(required) == len(decision.Required):
+		f.cause = ErrRetentionExceedsBudget
+	case rolling && !fixed && !retention && !pending:
+		f.cause = ErrRecentTailExceedsBudget
+	case pending && !fixed && !rolling && !retention:
+		f.cause = ErrPendingExceedsBudget
+	case p.pendingCount > 0 && p.pendingCount == len(required):
+		// Every pending ID is fixed. Equality proves that this measurement
+		// covers exactly the pending set, even with inactive retention rules.
+		f.cause = ErrPendingExceedsBudget
 	}
-	return ErrBudgetExceeded
+	return f
 }
 
 func (p *BudgetPipeline) tryCompleteEviction(
@@ -241,7 +274,7 @@ func (p *BudgetPipeline) tryCompleteEviction(
 	if p.cfg.Summarizer != nil || len(required) == 0 || intrinsicAdditiveEstimator(p.estimator) {
 		return nil, false, nil
 	}
-	out, handled, err := p.evictCompleteCandidate(ctx, before, selected, decision.HardLimit)
+	out, handled, err := p.evictCompleteCandidate(ctx, before, selected, decision)
 	if !handled || err != nil {
 		return out, handled, err
 	}
@@ -250,7 +283,7 @@ func (p *BudgetPipeline) tryCompleteEviction(
 	}
 	decision.AfterTokens, err = p.estimateBudgetMessages(ctx, out)
 	if err == nil && decision.AfterTokens > decision.HardLimit {
-		return nil, true, ErrBudgetExceeded
+		return nil, true, overflow(ctx, BudgetRecomposed, decision.HardLimit, decision.AfterTokens, ErrBudgetExceeded)
 	}
 	return out, true, err
 }

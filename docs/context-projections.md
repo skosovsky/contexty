@@ -99,3 +99,13 @@ refs fail export. A payload ref grants disclosure of the original canonical type
 body, not the output-policy representation; select only messages when handing off
 the accepted prompt. Neither sanitization nor metadata allowlisting rewrites that
 canonical body.
+
+### Diagnosing atomic failure
+
+Compile and CompileSnapshot return an empty result if a strict target fails.
+Inspect *BudgetFailure through errors.As and check Channel, Target, Stage,
+Unit, LimitKnown and RequiredKnown before using the counts. A strict classifier
+needing three tokens with two available reports that measurement without
+compiling the main request again. The target name belongs in application
+logic only. Log the fixed error string instead. The native chat ByteBudget
+checks serialized bytes separately.

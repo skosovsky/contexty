@@ -199,6 +199,7 @@ func mergeCompileRequest(storeSnap ConversationSnapshot, req CompileRequest) Com
 }
 
 func (e *Engine) compileRequest(ctx context.Context, req CompileRequest, start time.Time) (CompileResult, error) {
+	ctx = beginBudget(ctx, "")
 	req.DeferredResources = e.deferredResourceSelections()
 	if recordErr := e.validateCompileConfiguration(req); recordErr != nil {
 		return CompileResult{}, recordErr
@@ -218,7 +219,10 @@ func (e *Engine) compileRequest(ctx context.Context, req CompileRequest, start t
 	writebackSnapshot := req.WritebackSnapshot()
 	compiled, err := e.runCompilePipeline(ctx, req)
 	if err != nil {
-		return CompileResult{}, err
+		if failure := ownFailure(ctx, err); failure != nil {
+			return CompileResult{}, failure
+		}
+		return CompileResult{}, compileRefusalError{cause: err}
 	}
 	projections, err := e.compileTargets(
 		compiled.PreparedContext,
@@ -654,6 +658,7 @@ func (e *Engine) applyBudgetHistory(
 	all := payload.FlattenMessages()
 	fixedIDs := make(map[string]bool)
 	pipe := *e.budget
+	pipe.pendingCount = len(pending)
 	pipe.fixedIDs = append([]string(nil), pipe.fixedIDs...)
 	for _, messages := range [][]Message{payload.System, payload.Tools, payload.Memory, pending} {
 		for _, message := range messages {
@@ -664,7 +669,7 @@ func (e *Engine) applyBudgetHistory(
 
 	ctx = withBudgetIdentitySegment(ctx, SegmentHistory)
 	ctx = withBudgetObservation(ctx, e.resolveBudgetObserver(), string(SegmentHistory))
-	budgetResult, err := pipe.Apply(ctx, all)
+	budgetResult, err := pipe.applyLimit(ctx, all, totalLimit)
 	if err != nil {
 		return ConversationSnapshot{}, classifyCompileBudgetError(ctx, pipe.estimator, pending, totalLimit, err)
 	}
@@ -897,15 +902,20 @@ func classifyCompileBudgetError(
 	limit int,
 	cause error,
 ) error {
-	if len(pending) == 0 || !errors.Is(cause, ErrBudgetExceeded) {
+	failure := ownFailure(ctx, cause)
+	if len(pending) == 0 || failure == nil || failure.Stage == BudgetRequired ||
+		!errors.Is(failure.cause, ErrBudgetExceeded) {
 		return cause
 	}
 	cost, err := estimateOwned(ctx, estimator, pending)
 	if err != nil {
 		return err
 	}
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
 	if cost > limit {
-		return ErrPendingExceedsBudget
+		return overflow(ctx, BudgetRequired, limit, cost, ErrPendingExceedsBudget)
 	}
 	return cause
 }

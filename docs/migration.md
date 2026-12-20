@@ -261,7 +261,8 @@ content and Decision for hard/trigger/target capacities and soft-target status.
 Move role selectors from DropHeadConfig to BudgetConfig.Retention.Roles; explicit
 MessageIDs and ContentRefs share the same mandatory-content contract. Required
 messages and complete rounds cannot be removed by summary or custom eviction.
-Impossible retention returns ErrRetentionExceedsBudget rather than empty success.
+An overflow attributed solely to explicit retention returns ErrRetentionExceedsBudget.
+A combined protected set can instead return ErrBudgetExceeded.
 
 Optional CompactionPolicy uses TriggerPercent and TargetPercent of the effective
 pipeline capacity after reservations. NewCompactionRecord requires the concrete
@@ -520,3 +521,21 @@ For Go callers, chat.Metadata has a new AnnotationBinding field. Replace
 positional literals with named fields and let Mapper.Import construct the
 metadata for annotated records. A message carrying only a message annotation
 is supported with an empty content array, including after checkpoint restore.
+
+### Inspecting a budget refusal
+
+Replace string matching and direct equality with errors.Is for the sentinel
+and errors.As for measurements. Errors from the compile pipeline and target
+callbacks retain their causes through Unwrap. Their outer text omits private
+details. Continue to handle cancellation and access errors separately.
+
+```go
+var failure *contexty.BudgetFailure
+if errors.As(err, &failure) && failure != nil && failure.LimitKnown && failure.RequiredKnown {
+    fmt.Printf("need %d tokens, available %d\n", failure.Required, failure.Limit)
+}
+```
+
+Stage and channel refer to the failing measurement. A combined protected
+set may exceed the budget even when individual protections fit. Handle
+ErrBudgetExceeded in addition to the individual protection sentinels.

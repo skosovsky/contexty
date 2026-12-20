@@ -27,7 +27,7 @@ func (s *strictStrategy) Apply(
 		return nil, fmt.Errorf("contexty: strict: %w", err)
 	}
 	if originalTokens > limit {
-		return nil, ErrBudgetExceeded
+		return nil, overflow(beginBudget(ctx, ""), BudgetStrict, limit, originalTokens, ErrBudgetExceeded)
 	}
 	return msgs, nil
 }
@@ -85,6 +85,7 @@ func (s *dropTailStrategy) Apply(
 		return msgs, nil
 	}
 
+	remaining := originalTokens
 	out := slices.Clone(msgs)
 	for len(out) > 1 {
 		out = dropTailAtomicUnit(out)
@@ -95,6 +96,7 @@ func (s *dropTailStrategy) Apply(
 		if err != nil {
 			return nil, fmt.Errorf("contexty: drop tail: %w: %w", ErrTokenCountFailed, err)
 		}
+		remaining = tokens
 		if tokens <= limit {
 			reportEvictions(ctx, msgs, out, EvictionReasonTruncate)
 			return out, nil
@@ -104,7 +106,7 @@ func (s *dropTailStrategy) Apply(
 		}
 	}
 	reportEvictions(ctx, msgs, nil, EvictionReasonTruncate)
-	return nil, ErrBlockTooLarge
+	return nil, overflow(beginBudget(ctx, ""), BudgetTruncation, limit, remaining, ErrBlockTooLarge)
 }
 
 // dropTailAtomicUnit removes one trailing message or an entire tool-turn block from the end.

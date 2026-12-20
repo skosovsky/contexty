@@ -26,8 +26,9 @@ chronology. Eviction results are merged at their original positions. A callback
 cannot reuse or replace a retained ID. When merging interleaved required content,
 eviction must return an unchanged input subsequence; only summarization may
 introduce a replacement message. The final output
-must preserve all mandatory messages exactly. An impossible mandatory remainder
-returns `ErrRetentionExceedsBudget`; a violated selection or preservation rule
+must preserve all mandatory messages exactly. A remainder fully protected by explicit retention alone
+returns `ErrRetentionExceedsBudget`. A mixed remainder can instead return
+`ErrBudgetExceeded`. A violated selection or preservation rule
 returns `ErrInvalidRetention`. `MinMessages` cannot delete mandatory content.
 
 ## Hard capacity and soft compaction
@@ -107,3 +108,24 @@ Custom strategies still receive only optional content, their bounded allowance a
 the estimator port; arbitrary nonadditive costs do not imply an optimal subset solver.
 A final aggregate count verifies their composed output, including all protected data.
 No callback's claim of success bypasses final admission.
+
+## Budget failures
+
+Use `var failure *contexty.BudgetFailure` and `errors.As(err, &failure) && failure != nil`.
+Channel is ManifestMainOutput or ManifestTargetOutput. Target is empty for
+main. Stage identifies the measurement: required content, strict admission,
+truncation, summary, recomposed output, selection or final verification
+after formatting. Unit is BudgetTokens. Limit and Required describe the
+same block at that stage, including any reservation already subtracted.
+Read LimitKnown and RequiredKnown independently. A known zero is a real
+measurement. A missing value cannot be inferred from a zero field.
+The required stage measures the protected set together. Mixed protections
+do not identify an individual message as the cause. If pending input accounts
+for the entire required set, the measured cost is reused. Inactive role
+rules cannot change that attribution.
+
+Unwrap retains the original sentinel for errors.Is. Error() is a fixed
+diagnostic. Treat structured fields and underlying callback errors as
+private data. Observer callbacks keep their existing ID contract. No new
+observer event or measurement is needed. A host callback may itself return
+a budget error. Its type alone never authorizes dropping an output.

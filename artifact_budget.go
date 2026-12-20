@@ -34,7 +34,7 @@ func (e *Engine) selectArtifacts(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		reason, err := artifactSelectionReason(ctx, estimator, turnID, artifact)
+		reason, _, err := artifactSelectionReason(ctx, estimator, turnID, artifact)
 		if err != nil {
 			return nil, err
 		}
@@ -58,35 +58,35 @@ func artifactSelectionReason(
 	estimator TokenEstimator,
 	turnID string,
 	artifact ContextArtifact,
-) (string, error) {
+) (string, int, error) {
 	if !artifactVisibleInTurn(turnID, artifact) {
-		return artifactInactiveReason, nil
+		return artifactInactiveReason, -1, nil
 	}
 	message, err := artifactMessage(ctx, artifact)
 	if err != nil {
-		return "", err
+		return "", -1, err
 	}
 	if shared, _ := ctx.Value(sharedPreparationKey{}).(bool); shared || artifact.Budget == nil {
-		return "", nil
+		return "", -1, nil
 	}
 	if artifact.Budget.TokenLimit < 0 {
-		return "", ErrInvalidBudgetRequest
+		return "", -1, ErrInvalidBudgetRequest
 	}
 	estimate, err := estimateArtifact(ctx, estimator, artifact, message)
 	if canceled := ctx.Err(); canceled != nil {
-		return "", canceled
+		return "", -1, canceled
 	}
 	if err != nil {
-		return "", fmt.Errorf("contexty: artifact estimate: %w: %w", ErrTokenCountFailed, err)
+		return "", -1, fmt.Errorf("contexty: artifact estimate: %w: %w", ErrTokenCountFailed, err)
 	}
 	if estimate.Tokens < 0 {
-		return "", ErrTokenCountFailed
+		return "", -1, ErrTokenCountFailed
 	}
 	if estimates, _ := ctx.Value(artifactEstimatesKey{}).(map[ContentRef]ArtifactBudgetEstimate); estimates != nil {
 		estimates[estimate.Input] = estimate
 	}
 	if estimate.Tokens > artifact.Budget.TokenLimit {
-		return ReasonTokenBudgetExceeded, nil
+		return ReasonTokenBudgetExceeded, estimate.Tokens, nil
 	}
-	return "", nil
+	return "", -1, nil
 }

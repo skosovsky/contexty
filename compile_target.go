@@ -167,9 +167,13 @@ func (e *Engine) compileTargets(
 	}
 	out := make(map[string]CompileProjection, len(targets))
 	for _, target := range targets {
-		proj, err := e.compileTarget(ctx, snap, target, source, transforms, artifacts)
+		attempt := beginBudget(ctx, strings.TrimSpace(target.Name))
+		proj, err := e.compileTarget(attempt, snap, target, source, transforms, artifacts)
 		if err != nil {
-			return nil, err
+			if failure := ownFailure(attempt, err); failure != nil {
+				return nil, failure
+			}
+			return nil, compileRefusalError{cause: err}
 		}
 		proj.Source = source.Freeze()
 		out[proj.Name] = proj

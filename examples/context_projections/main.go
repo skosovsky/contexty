@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/skosovsky/contexty"
@@ -70,6 +71,14 @@ func main() {
 		},
 	})
 	if err != nil {
+		var failure *contexty.BudgetFailure
+		if errors.As(err, &failure) && failure != nil && failure.Channel == contexty.ManifestTargetOutput &&
+			failure.Target == "classifier" &&
+			failure.LimitKnown &&
+			failure.RequiredKnown {
+			fmt.Printf("target budget: need %d, available %d tokens\n", failure.Required, failure.Limit)
+			return
+		}
 		panic(err)
 	}
 	fmt.Printf("prepared history=%d main history=%d answer=%d classifier=%d\n",

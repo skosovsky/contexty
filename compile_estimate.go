@@ -102,7 +102,7 @@ func (p *BudgetPipeline) validateSegments(ctx context.Context, segments []Estima
 			return err
 		}
 		if report.OverflowReason != "" {
-			return ErrBudgetExceeded
+			return overflow(ctx, BudgetFinal, report.EffectiveLimit, report.Total, ErrBudgetExceeded)
 		}
 		recordFinalBudgetEstimate(ctx, report.Total)
 		recordFinalEstimateReport(ctx, report)

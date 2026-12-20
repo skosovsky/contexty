@@ -52,6 +52,7 @@ func builtinViewFormatter(name string) (ViewFormatter, bool) {
 // RenderView projects an already-materialized snapshot without mutating snap.
 // It does not run compile hooks, current-turn projection, or compile targets.
 func (e *Engine) RenderView(ctx context.Context, snap ConversationSnapshot, name string) (string, error) {
+	ctx = beginBudget(ctx, "")
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("contexty: render view: %w", err)
 	}

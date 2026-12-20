@@ -23,6 +23,7 @@ type BudgetConfig struct {
 
 // BudgetPipeline preserves required content and applies compression or eviction.
 type BudgetPipeline struct {
+	pendingCount        int      // All pending messages are fixed and survive every eviction candidate.
 	fixedIDs            []string // Compile-only fixed sections and active turn; never evictable.
 	cfg                 BudgetConfig
 	estimator           TokenEstimator
@@ -40,6 +41,7 @@ func NewBudgetPipeline(cfg BudgetConfig, estimator TokenEstimator, opts ...Budge
 	cfg.Retention = cfg.Retention.clone()
 	cfg.Compaction = cloneCompactionPolicy(cfg.Compaction)
 	p := &BudgetPipeline{
+		pendingCount:        0,
 		fixedIDs:            nil,
 		cfg:                 cfg,
 		estimator:           freezeBuiltinEstimator(estimator),
@@ -72,8 +74,11 @@ func (p *BudgetPipeline) validateOutput(ctx context.Context, msgs []Message) err
 	if err != nil {
 		return fmt.Errorf("contexty: final budget estimate: %w: %w", ErrTokenCountFailed, err)
 	}
-	if n < 0 || n > limit {
-		return ErrBudgetExceeded
+	if n < 0 {
+		return ErrInconsistentEstimate
+	}
+	if n > limit {
+		return overflow(ctx, BudgetFinal, limit, n, ErrBudgetExceeded)
 	}
 	recordFinalBudgetEstimate(ctx, n)
 	return nil
@@ -116,7 +121,7 @@ func (p *BudgetPipeline) summarize(
 		return nil, 0, fmt.Errorf("contexty: budget: %w: %w", ErrTokenCountFailed, err)
 	}
 	if tokens > tokenLimit {
-		return nil, 0, ErrBudgetExceeded
+		return nil, 0, overflow(ctx, BudgetSummary, tokenLimit, tokens, ErrBudgetExceeded)
 	}
 	emitContextSummarized(ctx, originalTokens, tokens)
 	if err := ctx.Err(); err != nil {

@@ -753,7 +753,7 @@ BudgetPipeline validates round layout before estimator/summarizer/strategy calls
 The earliest pending round anchors a protected chronological suffix: neither that
 round nor later context may be summarized, shortened or evicted. Only the prefix
 is eligible for compression/truncation. Its capacity reserves the suffix's cost;
-a suffix exceeding capacity returns ErrPendingExceedsBudget without invoking a
+when this suffix alone is protected, overflow returns ErrPendingExceedsBudget without invoking a
 summarizer/strategy. Final combined cost is checked because estimator costs need
 not be additive. A strategy splitting a complete round returns ErrInvalidToolRound
 instead of implicit orphan deletion. Standalone strategies do not provide this
@@ -769,7 +769,8 @@ remains the default without this option. Without a CompactionPolicy, fitting inp
 threshold policy, fitting input may be compacted to a soft target. When triggered, the chronological tail is preserved unchanged; a boundary inside a
 tool round expands backward to include the entire round. An earlier pending round
 expands the protected suffix further. Only the preceding prefix is summarized.
-An oversized tail returns ErrRecentTailExceedsBudget without summarization; an
+A tail protected solely by rolling policy returns ErrRecentTailExceedsBudget on overflow.
+A combined protected set can return ErrBudgetExceeded without summarization. An
 oversized summary or nonadditive combined request returns ErrBudgetExceeded.
 This recipe does not silently evict either summary or tail to fit. Current-turn
 raw/prompt-safe/persisted semantics remain those of CompileRequest/CurrentTurn.

@@ -217,7 +217,7 @@ if err != nil { return err }
 _ = result.Introduced // pre-transform baselines for payload-born IDs
 ```
 
-Patches and `Pending` are compile-only. `DerivePersistenceState(codec, profile)` excludes evicted/truncated messages and returns Source originals for formatted messages. It validates cross-segment opaque dependencies and returns an error rather than an invalid durable state. Use the same registered codec and receiving profile as the store; an empty profile is sufficient only for state without opaque envelopes. If `Pending` alone exceeds the effective input limit, compile returns `ErrPendingExceedsBudget`.
+Patches and `Pending` are compile-only. `DerivePersistenceState(codec, profile)` excludes evicted/truncated messages and returns Source originals for formatted messages. It validates cross-segment opaque dependencies and returns an error rather than an invalid durable state. Use the same registered codec and receiving profile as the store; an empty profile is sufficient only for state without opaque envelopes. When isolated measurement proves that `Pending` exceeds the effective input limit, compile returns `ErrPendingExceedsBudget`.
 
 ## Current Turn and Identity
 
@@ -487,7 +487,7 @@ ordered `ExtensionTypes` and participation coverage. Missing decoders return
 Tool-call turns are truncated atomically by default (`KeepTurnAtomicity` defaults
 to `true`). `BudgetPipeline` validates round layout before callbacks and protects
 the chronological suffix starting at the earliest pending round. Only preceding
-context can be compressed or evicted. An oversized protected suffix returns
+context can be compressed or evicted. An oversized suffix protected solely by a pending round returns
 `ErrPendingExceedsBudget`; combined cost is verified without assuming additivity.
 Setting `KeepTurnAtomicity` to `false` still enables standalone index truncation,
 but a pipeline now rejects split rounds with `ErrInvalidToolRound` instead of
