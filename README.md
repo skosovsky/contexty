@@ -1,5 +1,7 @@
 # contexty
 
+Moving from v0.13.4? Read the [v0.14.0 migration notice](docs/releases/v0.14.0/NOTICE.md) before changing chat history or replaying saved compilations.
+
 A Go library for typed LLM context: durable message identity, prompt/checkpoint
 projections, token budgets, resources, lineage and optimistic checkpoint storage.
 The host supplies its own metadata, tokenizer, policies and callbacks. Tool

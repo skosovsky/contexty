@@ -1,5 +1,7 @@
 # Consumer migration
 
+For **v0.13.4 → v0.14.0**, start with the [installation and rollback instructions](releases/v0.14.0/NOTICE.md). The sections below also cover earlier changes. Applications already using WithBudgetPipeline keep that API.
+
 This is a clear break. Update consumers, tests and checkpoint handling together;
 there are no aliases for replaced selectors, budget fields or deferred callbacks.
 `TokenEstimator` remains the estimator port. `Summarizer` now accepts the typed

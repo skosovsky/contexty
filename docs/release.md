@@ -1,5 +1,7 @@
 # Publishing contexty
 
+Check the [v0.14.0 release notice](releases/v0.14.0/NOTICE.md) against the four module tags and the prepared dependency graph before approval.
+
 Follow the [release runbook](release/runbook.md) for prerequisites, verification,
 approval and recovery. Use `make release RELEASE_SOURCE=<full-sha>` for breaking
 changes. The default Make target runs tests.
