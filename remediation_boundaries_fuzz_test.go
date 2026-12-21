@@ -44,16 +44,21 @@ func FuzzRemediationPartsAndCodec(f *testing.F) {
 	f.Add("", []byte(`null`))
 	f.Add("日本語", []byte(`{`))
 	f.Fuzz(func(t *testing.T, text string, wire []byte) {
-		// Arrange / Act: the same valid typed part through pointer/value ownership boundaries.
+		// Arrange.
 		if !utf8.ValidString(text) {
 			return
 		}
 		part := TextPart{Text: text}
-		value, err := ownCompileMessage(Message{Parts: []ContentPart{part}})
-		require.NoError(t, err)
-		pointer, err := ownCompileMessage(Message{Parts: []ContentPart{&part}})
-		require.NoError(t, err)
+
+		// Act.
+		_, missingRole := ownCompileMessage(Message{Parts: []ContentPart{part}})
+		value, valueErr := ownCompileMessage(Message{Role: RoleUser, Parts: []ContentPart{part}})
+		pointer, pointerErr := ownCompileMessage(Message{Role: RoleUser, Parts: []ContentPart{&part}})
+
 		// Assert: equivalent canonical values, and accepted codec data re-encodes/re-decodes.
+		require.ErrorIs(t, missingRole, ErrInvalidRole)
+		require.NoError(t, valueErr)
+		require.NoError(t, pointerErr)
 		require.True(t, MessageEqual(value, pointer))
 		codec := ConversationCodec{}
 		state, err := codec.Decode(wire)
