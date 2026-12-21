@@ -6,7 +6,7 @@ require (
 	github.com/mdelapenya/tlscert v0.2.0
 	github.com/moby/moby/client v0.6.4
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/skosovsky/contexty v0.0.0
+	github.com/skosovsky/contexty v0.14.0
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/redis v0.45.0
@@ -65,5 +65,3 @@ require (
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
-
-replace github.com/skosovsky/contexty => ../../../
