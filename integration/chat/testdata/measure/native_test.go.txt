@@ -1,0 +1,255 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+
+	"io"
+	"net/http"
+	"testing"
+	"time"
+
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	c "github.com/skosovsky/contexty"
+	"github.com/skosovsky/contexty/integration/chat"
+	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/adapter/anthropic"
+	"github.com/skosovsky/prompty/adapter/gemini"
+	"google.golang.org/genai"
+)
+
+var neon = prompty.ProfileIdentity{Provider: "gemini", Endpoint: "https://generativelanguage.googleapis.com", Model: "gemini-4-neon"}
+var claude = prompty.ProfileIdentity{Provider: "anthropic", Endpoint: "https://api.anthropic.com", Model: "claude-fable-5-2"}
+
+// A serialization sink. Never delegates, dials or reads authentication headers.
+type sink struct {
+	body  []byte
+	calls int
+}
+
+func (s *sink) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	s.calls++
+	var err error
+	s.body, err = io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: 400, Status: "400 fixture", Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewBufferString("{}")), Request: r}, nil
+}
+
+func native(t *testing.T, profile prompty.ProfileIdentity, plan assembly) []byte {
+	t.Helper()
+	if plan.profile != chat.NewMapper(profile).Profile {
+		t.Fatal("profile drift")
+	}
+	execution, restoreErr := plan.restore()
+	must(t, restoreErr)
+	dest := new(sink)
+	local := &http.Client{Transport: dest}
+	var failure error
+	switch profile {
+	case neon:
+		client, err := genai.NewClient(t.Context(), &genai.ClientConfig{APIKey: "offline", Backend: genai.BackendGeminiAPI, HTTPClient: local, HTTPOptions: genai.HTTPOptions{BaseURL: profile.Endpoint}})
+		must(t, err)
+		adapter := gemini.New(gemini.WithClient(client), gemini.WithProfiles(profile.Endpoint))
+		req, err := adapter.Translate(execution)
+		must(t, err)
+		_, failure = adapter.Execute(t.Context(), req)
+	case claude:
+		client := sdk.NewClient(option.WithHTTPClient(local), option.WithBaseURL(profile.Endpoint), option.WithAPIKey("offline"))
+		adapter := anthropic.New(anthropic.WithClient(&client))
+		req, err := adapter.Translate(execution)
+		must(t, err)
+		_, failure = adapter.Execute(t.Context(), req)
+	default:
+		t.Fatal("unexpected provider")
+	}
+	if failure == nil || dest.calls != 1 || !json.Valid(dest.body) {
+		t.Fatalf("serialization calls=%d error=%v", dest.calls, failure)
+	}
+	return dest.body
+}
+
+func TestNative(t *testing.T) {
+	for _, profile := range []prompty.ProfileIdentity{neon, claude} {
+		for _, kind := range []string{"text", "tools", "media"} {
+			t.Run(profile.Provider+"/"+kind, func(t *testing.T) {
+				// Arrange.
+				m, messages, p := fixture(t, profile, kind == "media")
+				var tools []prompty.ToolDefinition
+				if kind == "tools" {
+					tools = []prompty.ToolDefinition{tool(t)}
+				}
+				// Act.
+				plan, err := assemble(m, p, messages, tools, time.Unix(100, 0))
+				must(t, err)
+				raw := native(t, profile, plan)
+				if len(tools) > 0 {
+					tools[0].Description = "Edited externally"
+					if !bytes.Equal(raw, native(t, profile, plan)) {
+						t.Error("aliased tool")
+					}
+				}
+				var limits struct {
+					Max        int `json:"max_tokens"`
+					Generation struct {
+						Max int `json:"maxOutputTokens"`
+					} `json:"generationConfig"`
+				}
+				must(t, json.Unmarshal(raw, &limits))
+				if (profile == neon && limits.Generation.Max != 6) || (profile == claude && limits.Max != 6) {
+					t.Errorf("output limits %v", limits)
+				}
+				t.Logf("measured final=%d native=%d digest=%s", plan.bytes, len(raw), fingerprint(raw))
+				estimate, err := (c.CharTokenEstimator{}).Estimate(t.Context(), messages)
+				// Assert.
+				if kind == "media" {
+					if !errors.Is(err, c.ErrUnknownEstimateCost) {
+						t.Fatal(err)
+					}
+				} else {
+					must(t, err)
+				}
+				row := responses[profile][kind]
+				if fingerprint(raw) != row.digest {
+					t.Fatal("unmatched native body")
+				}
+				count, used := parse(t, profile, row)
+				if count == nil || used == nil {
+					t.Fatal("missing fixture")
+				}
+				var pretty bytes.Buffer
+				must(t, json.Indent(&pretty, raw, "", "  "))
+				var compact bytes.Buffer
+				must(t, json.Compact(&compact, pretty.Bytes()))
+				var base bytes.Buffer
+				must(t, json.Compact(&base, raw))
+				if !bytes.Equal(base.Bytes(), compact.Bytes()) {
+					t.Fatal("different JSON content")
+				}
+				if fingerprint(pretty.Bytes()) == row.digest {
+					t.Fatal("wire not distinguished")
+				}
+				var runes any = estimate
+				if kind == "media" {
+					runes = "unknown"
+				}
+				sent := 0
+				must(t, admit(plan, plan.key(), count, plan.bytes+8, *count+8, func([]byte) { sent++ }))
+				if sent != 1 {
+					t.Fatal("fixture admission")
+				}
+				t.Logf("runes=%v base=%d final=%d native=%d digest=%s count=%d input=%d delta=%d", runes, p.Report.Bytes, plan.bytes, len(raw), fingerprint(raw), *count, *used, *used-*count)
+			})
+		}
+	}
+}
+
+func TestCache(t *testing.T) {
+	// Arrange. API control shape is synthetic. No cache operation is issued.
+	m, _, p := fixture(t, neon, false)
+	control, err := prompty.MapToJSONDocument(map[string]any{"mode": "off"})
+	must(t, err)
+	policy := &prompty.CachePolicy{Mechanism: prompty.CacheImplicitPrefix, Mode: prompty.CacheRequired, Provider: "gemini", Controls: control}
+	must(t, prompty.ValidateRequestCachePolicy(policy))
+	exec := p.Execution.Clone()
+	exec.RequestCache = policy
+	// Act.
+	_, err = gemini.New(gemini.WithProfiles(neon.Endpoint)).Translate(exec)
+	// Assert.
+	if !errors.Is(err, prompty.ErrCacheRequirement) {
+		t.Fatalf("adapter opt-out: %v", err)
+	}
+	message := exec.Messages[0]
+	message.CachePolicy = &prompty.CachePolicy{Mechanism: prompty.CacheBlockMarker}
+	_, _, err = m.Import([]chat.Record{{ID: "policy", Message: message}}, time.Unix(100, 0))
+	if !errors.Is(err, chat.ErrUnsupported) {
+		t.Fatalf("mapper: %v", err)
+	}
+	// Same hypothetical ten eligible 10k-token inputs, 1k output per request.
+	// Paid standard Neon prices in microdollars, with no prior cached entries.
+	cost := func(writes, reads int) int { return writes*37500 + reads*1500 + (10-writes-reads)*30000 + 10*15000 }
+	if cost(10, 0) != 525000 || cost(0, 0) != 450000 || cost(1, 9) != 201000 {
+		t.Fatal("cost arithmetic")
+	}
+	t.Logf("hypothetical microUSD no hits=%d off=%d nine hits=%d", cost(10, 0), cost(0, 0), cost(1, 9))
+}
+
+// Synthetic countTokens / count_tokens and separate input usage, no live data.
+type sample struct{ digest, count, usage string }
+
+var responses = map[prompty.ProfileIdentity]map[string]sample{
+	neon: {
+		"text":  {"871df1f1023dd9ab3654d617cb970483085878a6c00c2fff167ae108d8b174d0", `{"totalTokens":22}`, `{"usageMetadata":{"promptTokenCount":23}}`},
+		"tools": {"b6faedfea72fd3c360536c2c2f94c2c1633d7abd06739430878e71905fce311c", `{"totalTokens":51}`, `{"usageMetadata":{"promptTokenCount":51}}`},
+		"media": {"2b5aea54df83513ada3ce9a8f61de2cfe60e93eba4286859177df63533d24d10", `{"totalTokens":280}`, `{"usageMetadata":{"promptTokenCount":282}}`},
+	},
+	claude: {
+		"text":  {"5b75cbfed83e86b7e166ef867e5d8d58b0b1a839cd7d88d0d8aec192cc983029", `{"input_tokens":24}`, `{"usage":{"input_tokens":24}}`},
+		"tools": {"ea0af7ce43e10bbf0139aa00040b3199d83163ae57ef994365fc2c58f6a16e85", `{"input_tokens":60}`, `{"usage":{"input_tokens":59}}`},
+		"media": {"245b0961d3048550016b33ad69bfd4dc167293035b61a9e7e45348b70f6dac73", `{"input_tokens":307}`, `{"usage":{"input_tokens":308}}`},
+	},
+}
+
+func parse(t *testing.T, profile prompty.ProfileIdentity, row sample) (*int, *int) {
+	t.Helper()
+	var count struct {
+		Total *int `json:"totalTokens"`
+		Input *int `json:"input_tokens"`
+	}
+	var usage struct {
+		Gemini struct {
+			Prompt *int `json:"promptTokenCount"`
+		} `json:"usageMetadata"`
+		Claude struct {
+			Input *int `json:"input_tokens"`
+		} `json:"usage"`
+	}
+	must(t, json.Unmarshal([]byte(row.count), &count))
+	must(t, json.Unmarshal([]byte(row.usage), &usage))
+	switch profile {
+	case neon:
+		return count.Total, usage.Gemini.Prompt
+	case claude:
+		return count.Input, usage.Claude.Input
+	}
+	return nil, nil
+}
+
+func TestLiteralPrefix(t *testing.T) {
+	for _, profile := range []prompty.ProfileIdentity{neon, claude} {
+		// Arrange.
+		m, msg, p := fixture(t, profile, false)
+		render := func(tail string) []byte {
+			msg[3].Parts[0] = c.TextPart{Text: tail}
+			now := time.Unix(100, 0)
+			q, err := m.Prepare(msg, p.Mandatory, p.Report.Budget, now)
+			must(t, err)
+			plan, err := assemble(m, q, msg, nil, now)
+			must(t, err)
+			return native(t, profile, plan)
+		}
+		// Act.
+		first := render("Question?")
+		second := render("Modified?")
+		msg[0].Parts[0] = c.TextPart{Text: "Revised."}
+		third := render("Modified?")
+		// Assert. A late system instruction can make a literal prefix misleading.
+		n := bytes.Index(first, []byte("Question?"))
+		if n <= 0 || bytes.Equal(first, second) || bytes.Index(second, []byte("Modified?")) != n || !bytes.Equal(first[:n], second[:n]) || bytes.Equal(second, third) {
+			t.Fatal("wire change")
+		}
+		policy := bytes.Index(first, []byte("Policy."))
+		if policy <= n || !bytes.Equal(second[:n], third[:n]) || bytes.Index(third, []byte("Revised.")) != policy {
+			t.Fatal("developer missing")
+		}
+		t.Logf("%s policy offset=%d tail offset=%d identical up to tail after edit=%t", profile.Provider, policy, n, bytes.Equal(second[:n], third[:n]))
+	}
+	unknown, zero := parse(t, neon, sample{count: "{}", usage: `{"usageMetadata":{"promptTokenCount":0}}`})
+	if unknown != nil || zero == nil || *zero != 0 {
+		t.Fatal("absence")
+	}
+}

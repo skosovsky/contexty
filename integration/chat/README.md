@@ -97,3 +97,43 @@ register the versioned codec, rebuild the whole round and compare bytes,
 source references and revisions after a fresh decode. Recheck destination
 capabilities and current access before use. If only flattened text remains,
 stop. Never infer missing positions, signatures or media.
+
+## Offline measurement recipe
+
+From the repository root run
+
+```sh
+(cd integration/chat && GOWORK=off go test -count=1 -v ./cmd/recipe)
+sh integration/chat/testdata/measure/run.sh
+```
+
+The second command builds an isolated consumer with Go 1.27.5 from the
+pinned testdata module and the local core and chat trees. Populate the Go
+module cache first if needed. From the same repository root, in a private
+temporary directory, copy testdata/measure/go.mod.txt and go.sum.txt from
+integration/chat as go.mod and go.sum, apply the two local replacements
+shown in run.sh and run `GOWORK=off go mod download`. The test itself uses
+GOPROXY=off. Fixture SDK clients have an in-memory transport only. Neither
+provider requests nor remote cache writes leave the process.
+
+Migrate byte-based token gates to two checks. Resolve media and instructions
+and measure the core projection. Call Prepare and ValidatePrepared using
+the same messages, mandatory IDs, profile and current time. MarshalExecution
+with StatePreserve measures the base execution. For N bytes, N+8 with output
+5 and overhead 3 fits exactly. One fewer byte fails. Clone before adding
+tool schemas and check the complete final serialization under a separate
+byte limit and hash. The base Report.Bytes stays unchanged.
+
+Bind the final native body fingerprint to the exact destination and model.
+Require a fresh input count from the target model, reserve output and remaining
+overhead once in tokens and check the token window. Rebuild after any edit.
+The local receipt test sends only a copy of the checked byte snapshot to a
+counter stub. The isolated consumer verifies the native bytes against pinned
+profile-specific synthetic responses. Record actual usage separately, with
+missing values distinct from zero. See the [measurements and assumptions](../../docs/prefix-diagnostics.md#measuring-the-actual-request).
+Do not turn a rejected cache policy into a silently altered request.
+
+The final clone sets MaxTokens to the reserved 6 output tokens. The immutable
+snapshot is the sole input to fresh SDK translations. The probe checks both
+providers' actual output fields and mutates the original tools after assembly
+to verify that neither count nor request can drift.

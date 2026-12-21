@@ -13,6 +13,9 @@ import (
 )
 
 const (
+	turnID     = "turn"
+	policyID   = "policy"
+	blobID     = "blob"
 	inputLimit = 256
 	pinned     = "pinned"
 	localHint  = "local-boundary"
@@ -27,10 +30,10 @@ func main() {
 func run(ctx context.Context) error {
 	request := contexty.CompileRequest{
 		System: []contexty.Message{
-			message("policy", "Static host policy."),
+			message(policyID, "Static host policy."),
 			message("reference", "Current approved reference."),
 		},
-		History: []contexty.Message{message("turn", "Variable question.")},
+		History: []contexty.Message{message(turnID, "Variable question.")},
 	}
 	result, err := contexty.NewEngine().CompileSnapshot(ctx, request)
 	if err != nil {
@@ -68,6 +71,15 @@ func run(ctx context.Context) error {
 	fmt.Printf("Semantic prefix: %s\n", confirmed.Manifest.Boundaries[0].Digest)
 	fmt.Printf("Adapter wire prefix: %s\n", confirmed.WireConfirmations[0].WireDigest)
 	fmt.Println("Semantic variable tail:", confirmed.TailDigest)
+	measured, err := measureProjection(ctx, "Policy.", "Question?", nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf(
+		"Projected developer, summary, blob preview and tail: %d runes, %d local bytes\n",
+		measured.runes,
+		measured.bytes,
+	)
 	fmt.Println("Remote cache hit, TTL and savings: not asserted")
 	return nil
 }
@@ -75,7 +87,7 @@ func run(ctx context.Context) error {
 func message(id, text string) contexty.Message {
 	msg := contexty.TextMessage(contexty.RoleSystem, text)
 	msg.ID = id
-	if id == "turn" {
+	if id == turnID {
 		msg.Role = contexty.RoleUser
 	} else {
 		msg.LLMCache = &contexty.CachePolicyRef{Type: localHint}
@@ -86,7 +98,7 @@ func message(id, text string) contexty.Message {
 func hostRecipe() contexty.PrefixRecipe {
 	// This example has static local data. A real host checks its current source
 	// revisions and authorization here; roles never substitute for permission.
-	approved := map[string]bool{"policy": true, "reference": true, "turn": true}
+	approved := map[string]bool{policyID: true, "reference": true, turnID: true}
 	return contexty.PrefixRecipe{
 		Renderer:       contexty.Descriptor{ID: "host-ndjson", Revision: pinned},
 		Encoding:       contexty.Descriptor{ID: "host-semantic-codec", Revision: pinned},
