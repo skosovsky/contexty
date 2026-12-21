@@ -19,7 +19,7 @@ or callers; old checkpoint/OCC namespaces may need explicit host migration.
 go get github.com/skosovsky/contexty
 ```
 
-Core and store adapters require Go 1.27.1+. The optional chat module requires Go 1.27.5+.
+All modules require Go 1.27.5+. See the [v0.15.0 upgrade notice](docs/releases/v0.15.0/NOTICE.md).
 
 `make lint` uses golangci-lint from PATH. CI pins golangci-lint 2.16.0 and Go 1.27.5.
 

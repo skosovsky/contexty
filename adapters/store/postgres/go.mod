@@ -1,12 +1,12 @@
 module github.com/skosovsky/contexty/adapters/store/postgres
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mdelapenya/tlscert v0.2.0
 	github.com/moby/moby/client v0.6.4
-	github.com/skosovsky/contexty v0.0.0
+	github.com/skosovsky/contexty v0.14.0
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
