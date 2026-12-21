@@ -119,6 +119,7 @@ ssl_key_file = '/tmp/testcontainers-go/postgres/server.key'
 		require.NoError(t, openErr)
 		defer peer.Close()
 		storetest.Writers(t, store, New(peer))
+		storetest.SummaryCAS(t, store, New(peer))
 		bad := cfg.Copy()
 		bad.ConnConfig.Password = "incorrect-test-value"
 		denied, openErr := pgxpool.NewWithConfig(ctx, bad)

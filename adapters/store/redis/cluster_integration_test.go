@@ -122,6 +122,7 @@ tail -f /dev/null`},
 		require.Equal(t, 2, info.Resp)
 		t.Logf("second writer RESP%d", info.Resp)
 		storetest.Writers(t, New(client), New(peer))
+		storetest.SummaryCAS(t, New(client), New(peer))
 	})
 	store := New(client, WithKeyPrefix("host:{untrusted-prefix}"))
 	slots := make(map[int64]bool)

@@ -145,3 +145,21 @@ Use this reconciliation only when the unique ID survives projection and
 cannot be written by a different operation. Otherwise retain the original
 failure. Configure transport retries explicitly. Cluster slot redirection
 may be necessary even with retries disabled on individual Redis nodes.
+
+### Reference store concurrency limit
+
+MemoryConversationStateStore holds one mutex across IDs while running its
+codec. Keep codecs bounded and avoid callbacks into the same store. In a
+local barrier experiment, holding the decoder for an additional 20 ms after
+a second ID entered LoadState delayed completion of the second operation
+by 22.16–26.87 ms across three runs under the race detector. This is a
+synthetic hold. Correctness tests use channels, with no latency threshold.
+
+On an M1 Max (10 logical CPUs), three runs of
+`go test -run '^$' -bench '^BenchmarkRemediation_MemoryStoreParallel$' -count=3 -benchmem .`
+gave median 26,328 ns/op with no extra decoder work and 38,926 ns/op with
+10,000 loop iterations. These are parallel commit costs, not individual
+read latencies. Use the memory store for bounded reference workloads.
+Moving decode outside the mutex requires independent proof of snapshot
+ownership, cancellation and atomic CAS under contention. This release
+preserves the existing critical section.

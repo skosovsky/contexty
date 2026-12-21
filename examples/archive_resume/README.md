@@ -23,3 +23,13 @@ reference retention prove lifecycle mechanics, not LLM summary quality. Rune cou
 are semantic estimates and do not measure provider usage or monetary cost. Retrieved
 originals are explicitly materialized with `RoleUser`; their data does not authorize
 execution or override system policy.
+
+## Concurrent tail
+
+Run `go test -race -v ./examples/archive_resume`. The additional text-only
+host example in [recheck_test.go](recheck_test.go) uses the same
+[admission code](../../internal/archivehost/host.go) as the database checks.
+TestSummaryCAS uses a barrier between plan and write. TestPreparationCost
+shows both early preparation and the synchronous path. Keep the originals
+in your authorized journal and the approved digest in your decision store.
+See [admission rules and measurements](../../docs/context-strategies.md#accepting-a-prepared-summary).

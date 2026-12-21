@@ -90,6 +90,7 @@ func runIntegrationStore(t *testing.T, image string) {
 		require.Equal(t, 2, info.Resp)
 		t.Logf("second writer RESP%d", info.Resp)
 		storetest.Writers(t, New(client), New(peer))
+		storetest.SummaryCAS(t, New(client), New(peer))
 	})
 	t.Run("positive submillisecond live PTTL", func(t *testing.T) {
 		for _, scenario := range []struct {

@@ -182,3 +182,54 @@ Wall-clock values are intentionally omitted from this table. Real LLM quality,
 provider usage/cost and new durable transcript/blob/claims integrations are
 `not measured`. No provider SDK or durable backend is added by these recipes.
 Re-run the command for current JSON evidence when fixtures or policies change.
+
+## Accepting a prepared summary
+
+The host owns source retention, consent and the approved summary reference.
+Load a versioned checkpoint and authorize its exact ordered prefix before
+summarizing. Keep the accepted digest independently of the proposal. On every
+attempt reload the state and current grant, required IDs and exact bindings,
+model and policy revisions, summary budget and final window. Preserve the
+entire new suffix. Reject split or incomplete tool rounds and invalidated
+continuation bindings. ReplayCompaction checks only what the host supplies.
+Validate the actual resulting window before a versioned replacement. On CAS
+conflict discard the entire plan. Retry once from a new read and new checks.
+On a second conflict stop. Never convert an authorization failure into a model
+call. If a prefix has changed, a separately authorized synchronous calculation
+can start from the new state.
+
+### Archive host experiment
+
+Run `go test -count=3 -v ./examples/archive_resume -run 'Test(PreparationCost|SummaryCAS|SecondAdmissionStops|FreshAdmission)'`.
+The host in internal/archivehost handles only plain user/assistant history
+without tools, artifacts, other segments or opaque extensions. It refuses even
+a complete tool round. Required IDs and exact content bindings must survive in
+the untouched suffix. The owner holds the policy stable through each attempt.
+For other hosts, revalidate provider obligations separately and coordinate
+grant changes with the write. A local CAS protects only the checkpoint.
+The trusted decision must bind the conversation, exact accepted record and
+current owner. Reuse neither an old plan nor a proposal digest.
+
+In the two-client test the peer appends C while the first write waits.
+Version 1 conflicts. Fresh admission at 2 produces version 3 containing the
+summary and exactly one C. Replaying the prepared record costs no further
+summary calls. Revocation or another winning writer ends the attempt.
+
+The cost fixture simulates 2 ms service per call and tracks two facts per
+request, including the changed region. Of 40 opportunities, 30 still match,
+5 change and 5 receive no request. The table shows the median of three local
+runs. Each run measures nearest-rank percentiles across 35 requests from
+demand through commit, excluding advance preparation from latency but counting
+every call. Host scheduling and local test load affect timings.
+
+| Mode | p50 | p95 | Calls | Unused | Rejected | Facts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| On demand | 8.16 ms | 52.52 ms | 35 | 0 | 0 | 70/70 |
+| Prepared | 0.34 ms | 15.07 ms | 45 | 5 | 5 | 70/70 |
+
+The experiment required both percentiles to improve, no lost facts and at
+most 10% additional calls. Keep synchronous preparation for this workload.
+Call volume rose by 28.6%. The fixture uses deterministic extraction. It
+does not measure a live model's cost or fidelity. Disable early preparation
+by following the on-demand branch in measurePreparation. On known input
+change, acquire fresh authority before remaking and accepting a summary.
