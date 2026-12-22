@@ -1,4 +1,5 @@
 export GOWORK := off
+export PATH := $(CURDIR)/.tools/bin:$(CURDIR)/.tools/go$(shell awk '$$1=="go" {print $$2}' go.mod)/bin:$(PATH)
 MODULES := $(sort $(patsubst ./%,%,$(shell find . -type d \( -name '.*' ! -name '.' -o -name vendor \) -prune -o -type f -name go.mod -exec dirname {} \;)))
 
 .PHONY: test test-integration test-e2e test-live cover bench fuzz
@@ -51,3 +52,23 @@ release-abandon:
 .PHONY: verify-toolchain
 verify-toolchain:
 	@python3 scripts/toolchain.py
+
+.PHONY: setup build vet unit fmt check run
+setup:
+	@bash scripts/setup.sh
+
+build vet unit fmt:
+	@set -e; for module in $(MODULES); do \
+		printf '\n[%s] %s\n' "$@" "$$module"; \
+		(cd "$$module" && case "$@" in \
+			build|vet) go $@ -mod=readonly ./... ;; \
+			unit) go test -mod=readonly ./... ;; \
+			fmt) golangci-lint fmt ./... ;; \
+		esac); \
+	done
+
+# The local feedback loop uses the Go test cache. CI also runs uncached race tests.
+check: build vet lint unit
+
+run:
+	@go run ./examples/quickstart
