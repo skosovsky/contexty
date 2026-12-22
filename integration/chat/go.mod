@@ -3,7 +3,7 @@ module github.com/skosovsky/contexty/integration/chat
 go 1.27.5
 
 require (
-	github.com/skosovsky/contexty v0.14.0
+	github.com/skosovsky/contexty v0.14.1
 	github.com/skosovsky/prompty v0.18.0
 )
 
@@ -19,5 +19,3 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
-
-replace github.com/skosovsky/contexty => ../..
