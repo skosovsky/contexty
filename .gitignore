@@ -8,3 +8,19 @@ vendor/
 .cursor/
 .serena/
 .cache/
+
+# Local development
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+__pycache__/
+*.pyc
+/.tools/
+/bin/
+/dist/
+/quickstart
+/recipe
