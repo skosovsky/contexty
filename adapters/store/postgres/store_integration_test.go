@@ -66,6 +66,8 @@ ssl_key_file = '/tmp/testcontainers-go/postgres/server.key'
 	container, err := tcpostgres.Run(ctx,
 
 		image,
+		testcontainers.WithTmpfs(map[string]string{"/pgdata": "size=512m"}),
+		testcontainers.WithEnv(map[string]string{"PGDATA": "/pgdata/data"}),
 		tcpostgres.WithConfigFile(config), tcpostgres.WithSSLCert(ca.CertPath, cert.CertPath, cert.KeyPath),
 		tcpostgres.WithDatabase("contexty"),
 		tcpostgres.WithUsername("postgres"),
