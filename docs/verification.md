@@ -6,6 +6,12 @@ GOWORK=off. See the [release runbook](release/runbook.md) for full verification.
 
 | Command | Scope |
 |---|---|
+| `make setup` | Install pinned tools in .tools/bin, download and verify all module dependencies. |
+| `make build` / `make vet` | Build or vet every module with read-only manifests. |
+| `make run` | Run the offline quickstart. |
+| `make unit` | Cacheable ordinary Go tests. |
+| `make fmt` | Apply configured gofmt, goimports and golines formatting. |
+| `make check` | Build, vet, lint and cacheable tests. No service credentials or Docker required. |
 | `make matrix` | Full release sequence, including live tests. |
 | `make vuln` | govulncheck v1.11.0 with public database timestamp. |
 | `make modules` | List all discovered development modules. |

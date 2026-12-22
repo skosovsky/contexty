@@ -7,6 +7,13 @@ projections, token budgets, resources, lineage and optimistic checkpoint storage
 The host supplies its own metadata, tokenizer, policies and callbacks. Tool
 execution, model clients, retries and agent loops stay in the host.
 
+## Development
+
+Start with [AGENTS.md](AGENTS.md) and the [documentation index](docs/README.md).
+Run `make setup` and `make check` from the repository root. On a minimal
+Debian 12 image with Bash, run `bash scripts/setup.sh` first as root.
+Use `make run` for the offline two-turn example.
+
 ## Installation
 
 This contract makes a clear break in explicit target composition, selection and export,
